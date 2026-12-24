@@ -7,6 +7,7 @@ const pourLayers = args.pourLayers || [1, 2]; // EPCB_LayerId values: TOP=1, BOT
 const pourPolygonMil = args.pourPolygonMil || null;
 const routerMode = args.routerMode || 'builtin'; // 'builtin' | 'export_dsn' | 'none'
 const engineConfig = args.engineConfig || null;
+const routeOptimization = typeof args.routeOptimization === 'number' ? args.routeOptimization : 2;
 const shellKeepouts = args.shellKeepouts || [];
 const ignoreNets = args.ignoreNets || undefined;
 const autoRouteTimeoutMs = Number(args.autoRouteTimeoutMs || 90000);
@@ -134,9 +135,9 @@ if (routerMode === 'builtin') {
     const routeProps = {
       cornerStyle: 0, // DEGREE_45
       existingPrimitiveMode: 'remove',
-      optimization: 2, // ULTRA_FAST local engine (supports engineConfig: classes, pairs, viaCost, pours)
+      optimization: routeOptimization, // 2=ULTRA_FAST (2L), 0=FASTER (4+L stackup-safe)
     };
-    if (engineConfig && typeof engineConfig === 'object') {
+    if (routeOptimization === 2 && engineConfig && typeof engineConfig === 'object') {
       routeProps.engineConfig = engineConfig;
     }
     if (Array.isArray(ignoreNets) && ignoreNets.length) {

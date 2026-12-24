@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -278,7 +279,44 @@ class LcedaCli:
             staged_dir = src_dir
             target_eprj3 = src_eprj3
 
-        session_info = self.open_session(target_eprj3, headless=headless)
+        session_info: SessionInfo | None = None
+        last_mount_err: Exception | None = None
+        for attempt in range(1, 4):
+            cand = self.open_session(target_eprj3, headless=headless)
+            try:
+                mounted = self.invoke_code(
+                    cand.session_id,
+                    """
+for (let i = 0; i < 20; i++) {
+  await eda.dmt_Project.waitForReady(undefined, 3000);
+  const p = await eda.dmt_Project.getCurrentProjectInfo();
+  if (p && p.uuid) return true;
+  await new Promise((r) => setTimeout(r, 400));
+}
+return false;
+""",
+                    timeout_ms=25000,
+                )
+                if mounted:
+                    session_info = cand
+                    break
+                last_mount_err = EdaCliError(
+                    f"Project did not mount in headless session (attempt {attempt}/3): {target_eprj3}",
+                    code="PROJECT_NOT_MOUNTED",
+                )
+            except Exception as exc:
+                last_mount_err = exc
+            try:
+                self.close_session(cand.session_id, destroy=True)
+            except EdaCliError:
+                pass
+            time.sleep(1.2)
+
+        if session_info is None:
+            if stage_parent is not None:
+                shutil.rmtree(stage_parent, ignore_errors=True)
+            raise last_mount_err or EdaCliError("Failed to mount .eprj3 session after 3 attempts.", code="PROJECT_NOT_MOUNTED")
+
         try:
             yield StagedSession(
                 session=session_info,
@@ -291,6 +329,7 @@ class LcedaCli:
                 self.close_session(session_info.session_id, destroy=True)
             except EdaCliError:
                 pass
+            time.sleep(0.8)
             if write_back_dir is not None:
                 dest = Path(write_back_dir).resolve()
                 if dest.exists():

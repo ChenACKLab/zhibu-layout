@@ -53,14 +53,14 @@ zhibu-layout/
 ├── LICENSE                         # MIT License
 ├── pyproject.toml                  # Python 3.11+ 依赖与测试配置
 ├── .env.example                    # 5 家模型厂商 API Key 模板
-├── run_agent.py                    # 主 CLI 入口（Step 6 实现）
+├── run_agent.py                    # 主 CLI 入口（串联 5 模块、--max-iters、--model、--plan-only、benchmark_summary.csv）
 ├── config/
 │   └── models.yaml                 # Google / DeepSeek / Kimi / OpenAI / GLM 统一配置
 ├── docs/
 │   ├── ACCEPTANCE.md               # 赛事《目标验收表》
 │   └── schemas/                    # 4 份核心契约 JSON Schema
-├── rules/                          # L1 通用硬件布局规范库（Step 3）
-├── knowledge_base/                 # L2 本地 Datasheet 片段与开源参考案例索引（Step 3）
+├── rules/                          # L1 通用硬件布局规范库
+├── knowledge_base/                 # L2 本地 Datasheet (MD/PDF) 片段与开源参考案例索引
 ├── src/
 │   ├── schemas/                    # Pydantic v2 核心数据契约
 │   ├── bridge/                     # lceda-pro CLI 桥接、mil<->mm 单位换算与 JS 探针脚本
@@ -104,17 +104,22 @@ lceda-pro doctor
 pytest
 ```
 
-### 4. 完整闭环复现命令（Step 6 完工后就绪）
+### 4. 完整闭环复现命令（3 个可运行基准案例均已验证）
 ```powershell
-# 默认模型运行闭环（最多 3 轮自动纠偏）
-python run_agent.py --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --max-iters 3
+# 使用大模型运行闭环（需先在 .env 中填写对应厂商 API Key，最多 3 轮自动纠偏）
+python run_agent.py --project tests/fixtures/case_2_stm32_minsys/case_2_stm32_minsys.eprj3 --model gemini-flash --max-iters 3
 
 # 一键切换不同模型厂商横向对比（google / deepseek / kimi / openai / glm）
 python run_agent.py --project tests/fixtures/case_2_stm32_minsys/case_2_stm32_minsys.eprj3 --model deepseek-chat --max-iters 3
-python run_agent.py --project tests/fixtures/case_2_stm32_minsys/case_2_stm32_minsys.eprj3 --model kimi-k2 --max-iters 3
+python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_multilayer_dual_side.eprj3 --model kimi-k2 --max-iters 3
+
+# 无 API Key 零成本复现验证（规则基线对照模式，可在 3 个真实 .eprj3 工程上直接复现闭环）
+python run_agent.py --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --planner-mode rule-baseline --max-iters 2
+python run_agent.py --project tests/fixtures/case_2_stm32_minsys/case_2_stm32_minsys.eprj3 --planner-mode rule-baseline --max-iters 2
+python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_multilayer_dual_side.eprj3 --planner-mode rule-baseline --max-iters 2
 
 # 人在回路审阅模式（仅产出 layout_plan.json，经人工确认后再执行施工）
-python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_multilayer_dual_side.eprj3 --plan-only
+python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_multilayer_dual_side.eprj3 --planner-mode rule-baseline --plan-only
 ```
 
 ---

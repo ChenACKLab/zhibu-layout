@@ -1,0 +1,96 @@
+{
+  "name": "zhibu-build-case-2-stm32-minsys",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-25 00:06:24",
+  "updated_at": "2026-12-25 00:06:24",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "开源 STM32F103C8T6 最小系统核心板（2层板，54x40mm，16MHz晶振+多路去耦+复位按键+SWD排针+4xM3安装孔）",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "73c7725edcfa226d",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "8bb6210dd9f98c50": {
+        "uuid": "8bb6210dd9f98c50",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "26b90745dd120669": {
+        "uuid": "26b90745dd120669",
+        "name": "Schematic1",
+        "board": "8bb6210dd9f98c50",
+        "source": "",
+        "version": "1798128411966",
+        "updateTime": 1798128411966
+      }
+    },
+    "sheets": {
+      "56574296b812d050": {
+        "uuid": "56574296b812d050",
+        "title": "P1",
+        "schematic_uuid": "26b90745dd120669",
+        "zIndex": 1,
+        "source": "",
+        "version": "1798128411966",
+        "updateTime": 1798128411966
+      }
+    },
+    "pcbs": {
+      "a0a8e5dc64602060": {
+        "uuid": "a0a8e5dc64602060",
+        "title": "PCB1",
+        "board": "8bb6210dd9f98c50",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1798128424446",
+        "updateTime": 1798128424446
+      }
+    },
+    "panels": {
+      "9df6864c956f8940": {
+        "uuid": "9df6864c956f8940",
+        "title": "Panel1",
+        "zIndex": null
+      }
+    },
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "73c7725edcfa226d",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}

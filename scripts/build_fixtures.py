@@ -127,6 +127,220 @@ FIXTURE_SPECS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "case_2_stm32_minsys": {
+        "description": "开源 STM32F103C8T6 最小系统核心板（2层板，54x40mm，16MHz晶振+多路去耦+复位按键+SWD排针+4xM3安装孔）",
+        "copper_layers": 2,
+        "board_width_mm": 54.0,
+        "board_height_mm": 40.0,
+        "mounting_holes_mm": [
+            {"name": "H1", "x_mm": 3.5, "y_mm": 3.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "H2", "x_mm": 50.5, "y_mm": 3.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "H3", "x_mm": 50.5, "y_mm": 36.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "H4", "x_mm": 3.5, "y_mm": 36.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+        ],
+        "diff_pairs": [],
+        "components": [
+            # Power Input & LDO Cluster (Left)
+            {
+                "designator": "J1", "lcsc": "C124375", "sch_x": 120, "sch_y": 500,
+                "init_pcb": {"x_mm": 26.0, "y_mm": 20.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN", "2": "GND"},
+            },
+            {
+                "designator": "U2", "lcsc": "C82942", "sch_x": 220, "sch_y": 420,
+                "init_pcb": {"x_mm": 40.0, "y_mm": 30.0, "rot": 180, "layer": 1},
+                "pins": {"1": "VIN", "2": "GND", "3": "VIN", "5": "3V3"},
+            },
+            {
+                "designator": "C1", "lcsc": "C15850", "sch_x": 160, "sch_y": 300,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 32.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN", "2": "GND"},
+            },
+            {
+                "designator": "C2", "lcsc": "C15850", "sch_x": 260, "sch_y": 300,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 32.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            # Core STM32F103C8T6 + Multi-rail Decoupling (Center)
+            {
+                "designator": "U1", "lcsc": "C8734", "sch_x": 650, "sch_y": 440,
+                "init_pcb": {"x_mm": 18.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "3V3", "2": "LED_USR_K", "5": "OSC_IN", "6": "OSC_OUT",
+                    "7": "NRST", "8": "GND", "9": "3V3", "23": "GND", "24": "3V3",
+                    "34": "SWDIO", "35": "GND", "36": "3V3", "37": "SWCLK",
+                    "44": "BOOT0", "47": "GND", "48": "3V3",
+                },
+            },
+            {
+                "designator": "C3", "lcsc": "C14663", "sch_x": 580, "sch_y": 220,
+                "init_pcb": {"x_mm": 44.0, "y_mm": 10.0, "rot": 90, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            {
+                "designator": "C4", "lcsc": "C14663", "sch_x": 650, "sch_y": 220,
+                "init_pcb": {"x_mm": 44.0, "y_mm": 15.0, "rot": 90, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            {
+                "designator": "C5", "lcsc": "C14663", "sch_x": 720, "sch_y": 220,
+                "init_pcb": {"x_mm": 44.0, "y_mm": 20.0, "rot": 90, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            # HSE 16MHz Crystal + 22pF Load Caps Cluster (Top Center)
+            {
+                "designator": "Y1", "lcsc": "C13738", "sch_x": 640, "sch_y": 680,
+                "init_pcb": {"x_mm": 10.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "OSC_IN", "3": "OSC_OUT", "2": "GND", "4": "GND"},
+            },
+            {
+                "designator": "C6", "lcsc": "C1653", "sch_x": 580, "sch_y": 740,
+                "init_pcb": {"x_mm": 35.0, "y_mm": 32.0, "rot": 0, "layer": 1},
+                "pins": {"1": "OSC_IN", "2": "GND"},
+            },
+            {
+                "designator": "C7", "lcsc": "C1653", "sch_x": 700, "sch_y": 740,
+                "init_pcb": {"x_mm": 39.0, "y_mm": 32.0, "rot": 0, "layer": 1},
+                "pins": {"1": "OSC_OUT", "2": "GND"},
+            },
+            # Reset Button, Pull-up/down & SWD Header + LED (Right)
+            {
+                "designator": "SW1", "lcsc": "C318884", "sch_x": 1050, "sch_y": 540,
+                "init_pcb": {"x_mm": 26.0, "y_mm": 32.0, "rot": 0, "layer": 1},
+                "pins": {"1": "NRST", "3": "GND"},
+            },
+            {
+                "designator": "R1", "lcsc": "C25804", "sch_x": 1120, "sch_y": 540,
+                "init_pcb": {"x_mm": 20.0, "y_mm": 32.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "NRST"},
+            },
+            {
+                "designator": "R2", "lcsc": "C25804", "sch_x": 1120, "sch_y": 460,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "BOOT0", "2": "GND"},
+            },
+            {
+                "designator": "J2", "lcsc": "C54620387", "sch_x": 1120, "sch_y": 320,
+                "init_pcb": {"x_mm": 30.0, "y_mm": 20.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "SWDIO", "3": "SWCLK", "4": "GND"},
+            },
+            {
+                "designator": "R3", "lcsc": "C21190", "sch_x": 1060, "sch_y": 180,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "LED_USR_A"},
+            },
+            {
+                "designator": "LED1", "lcsc": "C72043", "sch_x": 1140, "sch_y": 180,
+                "init_pcb": {"x_mm": 20.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"2": "LED_USR_A", "1": "LED_USR_K"},
+            },
+        ],
+    },
+    "case_3_multilayer_dual_side": {
+        "description": "4层高密度双面贴片混装信号板（ME6211+LM358模拟前端+NE555P通孔脉冲源，40x30mm，4xM3安装孔，验证双面合法化/THT避让/4层铺铜/L3降级）",
+        "copper_layers": 4,
+        "board_width_mm": 40.0,
+        "board_height_mm": 30.0,
+        "mounting_holes_mm": [
+            {"name": "H1", "x_mm": 3.2, "y_mm": 3.2, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+            {"name": "H2", "x_mm": 36.8, "y_mm": 3.2, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+            {"name": "H3", "x_mm": 36.8, "y_mm": 26.8, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+            {"name": "H4", "x_mm": 3.2, "y_mm": 26.8, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+        ],
+        "diff_pairs": [],
+        "components": [
+            # Power Input + ME6211 3.3V LDO (Left)
+            {
+                "designator": "J1", "lcsc": "C124375", "sch_x": 120, "sch_y": 460,
+                "init_pcb": {"x_mm": 20.0, "y_mm": 15.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN", "2": "GND"},
+            },
+            {
+                "designator": "U1", "lcsc": "C82942", "sch_x": 220, "sch_y": 380,
+                "init_pcb": {"x_mm": 28.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN", "2": "GND", "3": "VIN", "5": "3V3"},
+            },
+            {
+                "designator": "C1", "lcsc": "C15850", "sch_x": 160, "sch_y": 260,
+                "init_pcb": {"x_mm": 10.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN", "2": "GND"},
+            },
+            {
+                "designator": "C2", "lcsc": "C15850", "sch_x": 260, "sch_y": 260,
+                "init_pcb": {"x_mm": 14.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            # NE555P THT Pulse Generator (Center — unindexed in L2 -> triggers L3_FALLBACK + THT cross-side avoidance!)
+            {
+                "designator": "U2", "lcsc": "C46749", "sch_x": 620, "sch_y": 420,
+                "init_pcb": {"x_mm": 14.0, "y_mm": 12.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "GND", "2": "N555_TRIG", "3": "PWM_OUT", "4": "3V3",
+                    "5": "N555_CONT", "6": "N555_TRIG", "7": "N555_DISCH", "8": "3V3",
+                },
+            },
+            {
+                "designator": "R1", "lcsc": "C21190", "sch_x": 560, "sch_y": 260,
+                "init_pcb": {"x_mm": 30.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "N555_DISCH"},
+            },
+            {
+                "designator": "R2", "lcsc": "C25804", "sch_x": 640, "sch_y": 260,
+                "init_pcb": {"x_mm": 30.0, "y_mm": 12.0, "rot": 0, "layer": 1},
+                "pins": {"1": "N555_DISCH", "2": "N555_TRIG"},
+            },
+            {
+                "designator": "C3", "lcsc": "C14663", "sch_x": 580, "sch_y": 180,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 16.0, "rot": 0, "layer": 1},
+                "pins": {"1": "N555_CONT", "2": "GND"},
+            },
+            {
+                "designator": "C4", "lcsc": "C14663", "sch_x": 660, "sch_y": 180,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 20.0, "rot": 0, "layer": 1},
+                "pins": {"1": "N555_TRIG", "2": "GND"},
+            },
+            # LM358 Analog RC Filter + Dual Buffer (Right-Center — hits L2_DATASHEET + backside BOTTOM decoupling!)
+            {
+                "designator": "U3", "lcsc": "C7950", "sch_x": 1020, "sch_y": 420,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 12.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "AOUT_BUF", "2": "AOUT_BUF", "3": "AIN_FILT", "4": "GND",
+                    "5": "AOUT_BUF", "6": "AOUT_2", "7": "AOUT_2", "8": "3V3",
+                },
+            },
+            {
+                "designator": "R3", "lcsc": "C25804", "sch_x": 960, "sch_y": 280,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "PWM_OUT", "2": "AIN_FILT"},
+            },
+            {
+                "designator": "C5", "lcsc": "C14663", "sch_x": 1040, "sch_y": 280,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "AIN_FILT", "2": "GND"},
+            },
+            {
+                "designator": "C6", "lcsc": "C14663", "sch_x": 1100, "sch_y": 280,
+                "init_pcb": {"x_mm": 20.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            # Output Header & Power LED (Right)
+            {
+                "designator": "J2", "lcsc": "C54620387", "sch_x": 1350, "sch_y": 420,
+                "init_pcb": {"x_mm": 20.0, "y_mm": 24.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND", "3": "PWM_OUT", "4": "AOUT_BUF"},
+            },
+            {
+                "designator": "R4", "lcsc": "C21190", "sch_x": 1320, "sch_y": 220,
+                "init_pcb": {"x_mm": 25.0, "y_mm": 24.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "LED_PWR_A"},
+            },
+            {
+                "designator": "LED1", "lcsc": "C2286", "sch_x": 1400, "sch_y": 220,
+                "init_pcb": {"x_mm": 28.0, "y_mm": 24.0, "rot": 0, "layer": 1},
+                "pins": {"1": "LED_PWR_A", "2": "GND"},
+            },
+        ],
+    },
 }
 
 BUILD_JS = r"""

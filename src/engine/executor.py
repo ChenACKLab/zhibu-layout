@@ -199,6 +199,34 @@ def _build_engine_config(
         }
     )
 
+    # Explicit stackup layer strategy (crucial for 4+ layer boards: SIG / GND / PWR / SIG)
+    layer_options: list[dict[str, Any]] = []
+    pours_decl: list[dict[str, Any]] = []
+    if context.stackup.copper_layer_count >= 4:
+        # Pick primary power rail (most pins) for Inner2 if present, else GND
+        pwr_sorted = sorted(
+            [n for n in context.nets if n.net_type == "POWER"],
+            key=lambda n: -len(n.pin_refs),
+        )
+        inner2_net = pwr_sorted[0].name if pwr_sorted else "GND"
+        layer_options = [
+            {"id": 1, "use": "signal"},
+            {"id": 15, "use": "none"},
+            {"id": 16, "use": "none"},
+            {"id": 2, "use": "signal"},
+        ]
+        # Additional inner layers on 6+/8+ layer boards default to signal
+        for lid in range(17, 15 + max(0, context.stackup.copper_layer_count - 2)):
+            layer_options.append({"id": lid, "use": "signal"})
+        pours_decl = [
+            {"layer": 1, "net": "GND"},
+            {"layer": 15, "net": "GND"},
+            {"layer": 16, "net": inner2_net},
+            {"layer": 2, "net": "GND"},
+        ]
+    else:
+        pours_decl = [{"layer": lid, "net": "GND"} for lid in pour_layer_ids if lid in {1, 2}]
+
     extra_pairs: list[dict[str, str]] = []
     pair_classes: list[dict[str, Any]] = []
     if context.design_rules.diff_pairs:
@@ -227,8 +255,10 @@ def _build_engine_config(
             "via": {"d": round(via_dia_mil, 2), "h": round(via_drill_mil, 2)},
         },
         "classes": classes,
-        "pours": [{"layer": lid, "net": "GND"} for lid in pour_layer_ids],
+        "pours": pours_decl,
     }
+    if layer_options:
+        cfg["layers"] = layer_options
     if extra_pairs:
         cfg["extraPairs"] = extra_pairs
         cfg["pairClasses"] = pair_classes
@@ -300,6 +330,10 @@ class LayoutEngineExecutor:
             )
 
         effective_router_mode = "export_dsn" if use_freerouting else ("none" if router_preference == "none" else "builtin")
+        # JLCEDA Pro v4.1.128 ULTRA_FAST (2) sorts 4-layer IDs [1,2,15,16] numerically and mis-maps
+        # bottom pads onto Inner2 (16). Use native stackup-aware FASTER (0) on 4+ layer boards,
+        # and blazing-fast ULTRA_FAST (2) on 1-2 layer boards.
+        route_optimization = 0 if context.stackup.copper_layer_count >= 4 else 2
 
         out_dir = Path(output_project_dir).resolve()
         _, src_eprj3 = resolve_eprj3_entry(project_path)
@@ -320,6 +354,7 @@ class LayoutEngineExecutor:
                     "pourLayers": pour_layer_ids,
                     "pourPolygonMil": pour_poly_mil,
                     "routerMode": effective_router_mode,
+                    "routeOptimization": route_optimization,
                     "engineConfig": engine_config,
                     "shellKeepouts": shell_keepouts,
                     "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,

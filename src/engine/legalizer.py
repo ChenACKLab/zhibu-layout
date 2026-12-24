@@ -224,6 +224,9 @@ class DeterministicLegalizer:
         allow_double_side = plan.assembly_policy.placement_mode == "DOUBLE_SIDE_ALLOWED"
 
         def preferred_sides_for(des: str, forced_side: str | None = None) -> list[BoardSide]:
+            # Through-hole parts stay on primary side (TOP) unless explicitly overridden
+            if _is_through_hole_component(comp_map[des]) and forced_side is None and des not in override_side:
+                return [primary_side]
             if forced_side in {"TOP", "BOTTOM"}:
                 s: BoardSide = forced_side  # type: ignore[assignment]
                 return [s, ("BOTTOM" if s == "TOP" else "TOP")] if allow_double_side else [s]
