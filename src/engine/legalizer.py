@@ -1,0 +1,665 @@
+"""Deterministic multi-side & multi-layer PCB placement legalizer (zero LLM coordinates).
+
+Translates high-level `LayoutPlan` + `BoardContext` into collision-free, inside-board,
+mounting-hole-safe, edge-locked, decoupling-snapped exact poses in mm.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+from shapely.geometry import Point, Polygon, box
+
+from src.schemas.board_context import BoardContext, ComponentInfo
+from src.schemas.layout_plan import BoardEdge, BoardRegion, BoardSide, EdgeLock, LayoutPlan
+
+REGION_ANCHORS_NORM: dict[BoardRegion, tuple[float, float]] = {
+    "WEST": (0.20, 0.50),
+    "EAST": (0.80, 0.50),
+    "NORTH": (0.50, 0.78),
+    "SOUTH": (0.50, 0.22),
+    "NORTH_WEST": (0.25, 0.76),
+    "NORTH_EAST": (0.75, 0.76),
+    "SOUTH_WEST": (0.26, 0.24),
+    "SOUTH_EAST": (0.74, 0.24),
+    "CENTER": (0.50, 0.50),
+}
+
+
+@dataclass
+class ComponentLocalFootprint:
+    """Component body bounding box in its local unrotated anchor coordinate frame (mm)."""
+
+    min_x: float
+    min_y: float
+    max_x: float
+    max_y: float
+    pin_local_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+
+@dataclass
+class PlacedComponent:
+    primitive_id: str
+    designator: str
+    layer: BoardSide
+    x_mm: float
+    y_mm: float
+    rotation_deg: float
+    mount_type: str
+    body_polygon: Polygon
+    pin_world_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+
+@dataclass
+class LegalizerDiagnostics:
+    overlap_count: int = 0
+    out_of_board_count: int = 0
+    hole_violation_count: int = 0
+    keepout_violation_count: int = 0
+    decoupling_distances_mm: dict[str, float] = field(default_factory=dict)
+    edge_lock_checks: dict[str, bool] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class LegalizedLayout:
+    placements: dict[str, PlacedComponent]
+    diagnostics: LegalizerDiagnostics
+    board_outline_mm: list[tuple[float, float]]
+
+    def to_writeback_list(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "primitive_id": p.primitive_id,
+                "designator": p.designator,
+                "layer": p.layer,
+                "x_mm": round(p.x_mm, 4),
+                "y_mm": round(p.y_mm, 4),
+                "rotation_deg": round(p.rotation_deg % 360.0, 2),
+            }
+            for p in sorted(self.placements.values(), key=lambda x: x.designator)
+        ]
+
+
+def _rotate_pt(x: float, y: float, rot_deg: float) -> tuple[float, float]:
+    rad = math.radians(rot_deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    return (x * ca - y * sa, x * sa + y * ca)
+
+
+def _compute_local_footprint(comp: ComponentInfo) -> ComponentLocalFootprint:
+    """Derive unrotated local body bounds relative to the component anchor."""
+    inv_rot = -comp.current_pose.rotation_deg
+    pin_local: dict[str, tuple[float, float]] = {}
+    xs: list[float] = []
+    ys: list[float] = []
+    for p in comp.pins:
+        lx, ly = _rotate_pt(p.rel_x_mm, p.rel_y_mm, inv_rot)
+        pin_local[p.pad_number] = (lx, ly)
+        xs.append(lx)
+        ys.append(ly)
+
+    hw = comp.body_size_mm.width / 2.0
+    hh = comp.body_size_mm.height / 2.0
+    if xs and ys:
+        # Center around pin centroid to preserve asymmetric connector anchor offsets!
+        cx = (min(xs) + max(xs)) / 2.0
+        cy = (min(ys) + max(ys)) / 2.0
+        span_x = max(max(xs) - min(xs) + 0.6, comp.body_size_mm.width)
+        span_y = max(max(ys) - min(ys) + 0.6, comp.body_size_mm.height)
+        return ComponentLocalFootprint(
+            min_x=cx - span_x / 2.0,
+            min_y=cy - span_y / 2.0,
+            max_x=cx + span_x / 2.0,
+            max_y=cy + span_y / 2.0,
+            pin_local_coords=pin_local,
+        )
+    return ComponentLocalFootprint(min_x=-hw, min_y=-hh, max_x=hw, max_y=hh, pin_local_coords=pin_local)
+
+
+def _transformed_body_poly(
+    local_fp: ComponentLocalFootprint,
+    x_mm: float,
+    y_mm: float,
+    rot_deg: float,
+) -> Polygon:
+    corners = [
+        (local_fp.min_x, local_fp.min_y),
+        (local_fp.max_x, local_fp.min_y),
+        (local_fp.max_x, local_fp.max_y),
+        (local_fp.min_x, local_fp.max_y),
+    ]
+    world_pts = []
+    for cx, cy in corners:
+        rx, ry = _rotate_pt(cx, cy, rot_deg)
+        world_pts.append((x_mm + rx, y_mm + ry))
+    return Polygon(world_pts)
+
+
+def _transformed_pins(
+    local_fp: ComponentLocalFootprint,
+    x_mm: float,
+    y_mm: float,
+    rot_deg: float,
+) -> dict[str, tuple[float, float]]:
+    out: dict[str, tuple[float, float]] = {}
+    for pnum, (lx, ly) in local_fp.pin_local_coords.items():
+        rx, ry = _rotate_pt(lx, ly, rot_deg)
+        out[pnum] = (round(x_mm + rx, 4), round(y_mm + ry, 4))
+    return out
+
+
+def _is_through_hole_component(comp: ComponentInfo) -> bool:
+    return comp.mount_type in {"THT", "MIXED"}
+
+
+class DeterministicLegalizer:
+    """Geometry-verified deterministic legalizer supporting 1/2-side assembly & N-layer boards."""
+
+    def __init__(
+        self,
+        *,
+        courtyard_gap_mm: float = 0.75,
+        edge_margin_mm: float = 0.85,
+        flush_edge_inset_mm: float = 0.25,
+        hole_extra_margin_mm: float = 0.35,
+    ) -> None:
+        self.courtyard_gap_mm = courtyard_gap_mm
+        self.edge_margin_mm = edge_margin_mm
+        self.flush_edge_inset_mm = flush_edge_inset_mm
+        self.hole_extra_margin_mm = hole_extra_margin_mm
+
+    def legalize(self, context: BoardContext, plan: LayoutPlan) -> LegalizedLayout:
+        board_poly = Polygon(context.board.outline_polygon_mm)
+        if not board_poly.is_valid:
+            board_poly = board_poly.buffer(0)
+        bx = context.board.bbox_mm
+        board_center = ((bx.min_x + bx.max_x) / 2.0, (bx.min_y + bx.max_y) / 2.0)
+
+        safe_poly_normal = board_poly.buffer(-self.edge_margin_mm)
+        if safe_poly_normal.is_empty:
+            safe_poly_normal = board_poly.buffer(-0.2)
+        safe_poly_edge = board_poly.buffer(-self.flush_edge_inset_mm)
+        if safe_poly_edge.is_empty:
+            safe_poly_edge = board_poly
+
+        # Global obstacles (mounting holes + all-layer keepouts)
+        hole_obstacles: list[Polygon] = [
+            Point(h.x_mm, h.y_mm).buffer(h.keepout_radius_mm + self.hole_extra_margin_mm)
+            for h in context.board.mounting_holes
+        ]
+        keepout_by_side: dict[BoardSide, list[Polygon]] = {"TOP": [], "BOTTOM": []}
+        for kr in context.board.keepout_regions:
+            kpoly = Polygon(kr.polygon_mm)
+            if not kpoly.is_valid:
+                kpoly = kpoly.buffer(0)
+            lyr_u = kr.layer.upper()
+            if lyr_u in {"1", "TOP"}:
+                keepout_by_side["TOP"].append(kpoly)
+            elif lyr_u in {"2", "BOTTOM"}:
+                keepout_by_side["BOTTOM"].append(kpoly)
+            else:
+                keepout_by_side["TOP"].append(kpoly)
+                keepout_by_side["BOTTOM"].append(kpoly)
+
+        comp_map = {c.designator: c for c in context.components if c.category_hint != "MOUNTING"}
+        local_fps = {d: _compute_local_footprint(c) for d, c in comp_map.items()}
+        net_type_map = {n.name: n.net_type for n in context.nets}
+
+        # Map component -> zone & preferred side
+        comp_zone_region: dict[str, BoardRegion] = {}
+        comp_zone_side: dict[str, str] = {}
+        for z in plan.zones:
+            for d in z.designators:
+                comp_zone_region[d] = z.board_region
+                comp_zone_side[d] = z.preferred_side
+
+        override_side: dict[str, BoardSide] = {
+            ov.designator: ov.side for ov in plan.assembly_policy.side_overrides
+        }
+        primary_side: BoardSide = plan.assembly_policy.primary_side
+        secondary_side: BoardSide = "BOTTOM" if primary_side == "TOP" else "TOP"
+        allow_double_side = plan.assembly_policy.placement_mode == "DOUBLE_SIDE_ALLOWED"
+
+        def preferred_sides_for(des: str, forced_side: str | None = None) -> list[BoardSide]:
+            if forced_side in {"TOP", "BOTTOM"}:
+                s: BoardSide = forced_side  # type: ignore[assignment]
+                return [s, ("BOTTOM" if s == "TOP" else "TOP")] if allow_double_side else [s]
+            if des in override_side:
+                s = override_side[des]
+                return [s, ("BOTTOM" if s == "TOP" else "TOP")] if allow_double_side else [s]
+            if plan.assembly_policy.placement_mode == "TOP_ONLY":
+                return ["TOP"]
+            if plan.assembly_policy.placement_mode == "BOTTOM_ONLY":
+                return ["BOTTOM"]
+            zside = comp_zone_side.get(des, "AUTO")
+            if zside in {"TOP", "BOTTOM"}:
+                s = zside  # type: ignore[assignment]
+                return [s, ("BOTTOM" if s == "TOP" else "TOP")] if allow_double_side else [s]
+            return [primary_side, secondary_side] if allow_double_side else [primary_side]
+
+        # Track placed footprints separately per side; THT occupies BOTH sides!
+        placed: dict[str, PlacedComponent] = {}
+        occupied_buffered: dict[BoardSide, list[tuple[str, Polygon]]] = {"TOP": [], "BOTTOM": []}
+        diagnostics = LegalizerDiagnostics()
+
+        def is_feasible(
+            des: str,
+            x_mm: float,
+            y_mm: float,
+            rot_deg: float,
+            side: BoardSide,
+            *,
+            allow_flush_edge: bool = False,
+            gap_override: float | None = None,
+        ) -> tuple[bool, Polygon]:
+            poly = _transformed_body_poly(local_fps[des], x_mm, y_mm, rot_deg)
+            container = safe_poly_edge if allow_flush_edge else safe_poly_normal
+            if not container.covers(poly):
+                return False, poly
+            for hob in hole_obstacles:
+                if poly.intersects(hob):
+                    return False, poly
+            check_sides: list[BoardSide] = ["TOP", "BOTTOM"] if _is_through_hole_component(comp_map[des]) else [side]
+            gap = self.courtyard_gap_mm if gap_override is None else gap_override
+            poly_buf = poly.buffer(gap * 0.5)
+            for s in check_sides:
+                for ko in keepout_by_side[s]:
+                    if poly.intersects(ko):
+                        return False, poly
+                for other_des, other_buf in occupied_buffered[s]:
+                    if other_des != des and poly_buf.intersects(other_buf):
+                        return False, poly
+            return True, poly
+
+        def commit_placement(des: str, x_mm: float, y_mm: float, rot_deg: float, side: BoardSide, poly: Polygon) -> None:
+            c = comp_map[des]
+            pins_w = _transformed_pins(local_fps[des], x_mm, y_mm, rot_deg)
+            placed[des] = PlacedComponent(
+                primitive_id=c.primitive_id,
+                designator=des,
+                layer=side,
+                x_mm=round(x_mm, 4),
+                y_mm=round(y_mm, 4),
+                rotation_deg=round(rot_deg % 360.0, 2),
+                mount_type=c.mount_type,
+                body_polygon=poly,
+                pin_world_coords=pins_w,
+            )
+            buf = poly.buffer(self.courtyard_gap_mm * 0.5)
+            if _is_through_hole_component(c):
+                occupied_buffered["TOP"].append((des, buf))
+                occupied_buffered["BOTTOM"].append((des, buf))
+            else:
+                occupied_buffered[side].append((des, buf))
+
+        def score_hpwl(des: str, x_mm: float, y_mm: float, rot_deg: float) -> float:
+            """Weighted Manhattan wirelength to already-placed net neighbors."""
+            c = comp_map[des]
+            cand_pins = _transformed_pins(local_fps[des], x_mm, y_mm, rot_deg)
+            total = 0.0
+            for pin in c.pins:
+                if not pin.net:
+                    continue
+                ntype = net_type_map.get(pin.net, "SIGNAL")
+                weight = {"DIFF": 4.0, "CLOCK": 3.5, "POWER": 1.6, "ANALOG": 2.5, "SIGNAL": 1.5, "GROUND": 0.15}.get(
+                    ntype, 1.0
+                )
+                px, py = cand_pins.get(pin.pad_number, (x_mm, y_mm))
+                for other_des, other_placed in placed.items():
+                    if other_des == des:
+                        continue
+                    other_comp = comp_map[other_des]
+                    for opin in other_comp.pins:
+                        if opin.net == pin.net:
+                            ox, oy = other_placed.pin_world_coords.get(
+                                opin.pad_number, (other_placed.x_mm, other_placed.y_mm)
+                            )
+                            total += weight * (abs(px - ox) + abs(py - oy))
+            return total
+
+        def spiral_place(
+            des: str,
+            target_x: float,
+            target_y: float,
+            sides: list[BoardSide],
+            rotations: list[float] | None = None,
+            *,
+            step_mm: float = 0.75,
+            max_radius_mm: float | None = None,
+            pin_target: tuple[str, float, float] | None = None,
+        ) -> bool:
+            """Deterministic expanding-ring search picking minimum-cost feasible pose."""
+            rots = rotations or [0.0, 90.0, 180.0, 270.0]
+            max_r = max_radius_mm if max_radius_mm is not None else math.hypot(bx.width, bx.height)
+
+            for gap_scale in (1.0, 0.55, 0.15):
+                gap_val = self.courtyard_gap_mm * gap_scale
+                for side in sides:
+                    best: tuple[float, float, float, float, Polygon] | None = None
+                    # Check target point first (r = 0), then expanding rings
+                    radii = [0.0]
+                    r = step_mm
+                    while r <= max_r:
+                        radii.append(r)
+                        r += step_mm
+
+                    for rad in radii:
+                        if best is not None and rad > (math.hypot(best[1] - target_x, best[2] - target_y) + 2.0):
+                            break
+                        n_angles = 1 if rad == 0.0 else max(8, int(round(2.0 * math.pi * rad / max(step_mm, 0.5))))
+                        for k in range(n_angles):
+                            ang = (2.0 * math.pi * k) / n_angles
+                            cx = target_x + rad * math.cos(ang)
+                            cy = target_y + rad * math.sin(ang)
+                            if not (bx.min_x <= cx <= bx.max_x and bx.min_y <= cy <= bx.max_y):
+                                continue
+                            for rot in rots:
+                                ok, poly = is_feasible(des, cx, cy, rot, side, gap_override=gap_val)
+                                if not ok:
+                                    continue
+                                dist_cost = math.hypot(cx - target_x, cy - target_y) * 2.5
+                                wire_cost = score_hpwl(des, cx, cy, rot) * 0.12
+                                pin_cost = 0.0
+                                if pin_target is not None:
+                                    net_name, tx, ty = pin_target
+                                    cand_pins = _transformed_pins(local_fps[des], cx, cy, rot)
+                                    c_pins = [
+                                        cand_pins[p.pad_number]
+                                        for p in comp_map[des].pins
+                                        if p.net == net_name and p.pad_number in cand_pins
+                                    ]
+                                    if c_pins:
+                                        pin_cost = min(math.hypot(px - tx, py - ty) for px, py in c_pins) * 6.0
+                                total_cost = dist_cost + wire_cost + pin_cost
+                                if best is None or total_cost < best[0]:
+                                    best = (total_cost, cx, cy, rot, poly)
+                        if best is not None and rad >= 1.5:
+                            break
+                    if best is not None:
+                        _, fx, fy, frot, fpoly = best
+                        commit_placement(des, fx, fy, frot, side, fpoly)
+                        return True
+            return False
+
+        # ---------------- STAGE 1: Edge-locked connectors & buttons ----------------
+        locks_by_edge: dict[BoardEdge, list[EdgeLock]] = {"WEST": [], "EAST": [], "NORTH": [], "SOUTH": []}
+        for el in plan.edge_locks:
+            if el.designator in comp_map:
+                locks_by_edge[el.edge].append(el)
+
+        for edge, locks in locks_by_edge.items():
+            locks.sort(key=lambda x: x.order_along_edge)
+            n = len(locks)
+            for idx, el in enumerate(locks):
+                des = el.designator
+                c = comp_map[des]
+                fp = local_fps[des]
+                sides = preferred_sides_for(des, el.side if el.side != "AUTO" else None)
+
+                # Choose rotation so long axis runs parallel to the edge and signal pins face inward
+                raw_w = fp.max_x - fp.min_x
+                raw_h = fp.max_y - fp.min_y
+                if edge in {"WEST", "EAST"}:
+                    cand_rots = [90.0, 270.0, 0.0, 180.0] if raw_w > raw_h else [0.0, 180.0, 90.0, 270.0]
+                else:
+                    cand_rots = [0.0, 180.0, 90.0, 270.0] if raw_w >= raw_h else [90.0, 270.0, 0.0, 180.0]
+
+                # Fraction along edge avoiding mounting holes near corners (0.25 .. 0.75)
+                frac = 0.5 if n == 1 else (0.24 + 0.52 * (idx / (n - 1)))
+                placed_ok = False
+                for side in sides:
+                    best_edge_pose: tuple[float, float, float, float, Polygon] | None = None
+                    for rot in cand_rots:
+                        probe = _transformed_body_poly(fp, 0.0, 0.0, rot)
+                        pminx, pminy, pmaxx, pmaxy = probe.bounds
+                        inset = self.flush_edge_inset_mm + 0.35 if el.flush_to_edge else self.edge_margin_mm + 0.5
+
+                        # Compute anchor coordinate flush to requested edge
+                        for shift in (0.0, 1.0, -1.0, 2.0, -2.0, 3.5, -3.5, 5.0, -5.0, 7.0, -7.0):
+                            if edge == "WEST":
+                                ax = bx.min_x + inset - pminx
+                                ay = bx.min_y + bx.height * frac + shift
+                            elif edge == "EAST":
+                                ax = bx.max_x - inset - pmaxx
+                                ay = bx.min_y + bx.height * frac + shift
+                            elif edge == "SOUTH":
+                                ax = bx.min_x + bx.width * frac + shift
+                                ay = bx.min_y + inset - pminy
+                            else:  # NORTH
+                                ax = bx.min_x + bx.width * frac + shift
+                                ay = bx.max_y - inset - pmaxy
+
+                            ok, poly = is_feasible(des, ax, ay, rot, side, allow_flush_edge=el.flush_to_edge)
+                            if not ok:
+                                continue
+                            # Prefer orientation whose signal pins are closer to board interior
+                            pins_w = _transformed_pins(fp, ax, ay, rot)
+                            sig_pts = [
+                                pins_w[p.pad_number]
+                                for p in c.pins
+                                if p.net and net_type_map.get(p.net) != "GROUND" and p.pad_number in pins_w
+                            ]
+                            inward_dist = (
+                                sum(math.hypot(px - board_center[0], py - board_center[1]) for px, py in sig_pts)
+                                / len(sig_pts)
+                                if sig_pts
+                                else 0.0
+                            )
+                            cost = abs(shift) * 1.5 + inward_dist * 0.4 + (0.0 if rot in cand_rots[:2] else 2.0)
+                            if best_edge_pose is None or cost < best_edge_pose[0]:
+                                best_edge_pose = (cost, ax, ay, rot, poly)
+                            if abs(shift) < 1e-6:
+                                break
+                    if best_edge_pose is not None:
+                        _, fx, fy, frot, fpoly = best_edge_pose
+                        commit_placement(des, fx, fy, frot, side, fpoly)
+                        diagnostics.edge_lock_checks[des] = True
+                        placed_ok = True
+                        break
+                if not placed_ok:
+                    diagnostics.edge_lock_checks[des] = False
+                    diagnostics.warnings.append(f"Edge lock fallback to interior search for {des} on {edge}.")
+
+        # ---------------- STAGE 2: Core ICs (MCU, POWER_IC, large ICs) ----------------
+        core_ics = [
+            c
+            for c in comp_map.values()
+            if c.designator not in placed
+            and (c.category_hint in {"MCU", "POWER_IC"} or (c.designator.upper().startswith("U") and len(c.pins) >= 4))
+        ]
+        # Place largest / highest-pin-count ICs first
+        core_ics.sort(key=lambda c: (-len(c.pins), -(c.body_size_mm.width * c.body_size_mm.height), c.designator))
+
+        for ic in core_ics:
+            des = ic.designator
+            region = comp_zone_region.get(des, "CENTER")
+            nx, ny = REGION_ANCHORS_NORM.get(region, (0.5, 0.5))
+            tx = bx.min_x + bx.width * nx
+            ty = bx.min_y + bx.height * ny
+
+            # Blend slightly toward already-placed connected edge connectors (e.g. USB-C -> CH340C)
+            nbr_pts: list[tuple[float, float, float]] = []
+            ic_nets = {p.net for p in ic.pins if p.net and net_type_map.get(p.net) != "GROUND"}
+            for other_des, opl in placed.items():
+                shared = ic_nets & {p.net for p in comp_map[other_des].pins if p.net}
+                if shared:
+                    w = 2.5 if any(net_type_map.get(n) == "DIFF" for n in shared) else 1.0
+                    nbr_pts.append((opl.x_mm, opl.y_mm, w))
+            if nbr_pts:
+                wsum = sum(w for _, _, w in nbr_pts)
+                mx = sum(x * w for x, _, w in nbr_pts) / wsum
+                my = sum(y * w for _, y, w in nbr_pts) / wsum
+                tx = tx * 0.72 + mx * 0.28
+                ty = ty * 0.72 + my * 0.28
+
+            ok = spiral_place(des, tx, ty, preferred_sides_for(des), step_mm=0.75)
+            if not ok:
+                diagnostics.warnings.append(f"Failed to legalize core IC {des}.")
+
+        # ---------------- STAGE 3: Decoupling pairings (pin-snapped) & Proximity groups ----------------
+        pairings_sorted = sorted(
+            plan.decoupling_pairings,
+            key=lambda d: ({"P0": 0, "P1": 1, "P2": 2}.get(d.priority, 2), d.max_distance_mm, d.capacitor_designator),
+        )
+        for dp in pairings_sorted:
+            cap_des = dp.capacitor_designator
+            ic_des = dp.target_ic_designator
+            if cap_des not in comp_map or cap_des in placed or ic_des not in placed:
+                continue
+
+            ic_placed = placed[ic_des]
+            ic_comp = comp_map[ic_des]
+            # Locate exact world coordinates of target power pin(s)
+            target_pin_pts: list[tuple[float, float]] = []
+            for pnum in dp.target_pin_numbers:
+                if pnum in ic_placed.pin_world_coords:
+                    target_pin_pts.append(ic_placed.pin_world_coords[pnum])
+            if not target_pin_pts:
+                for p in ic_comp.pins:
+                    if p.net == dp.target_power_net and p.pad_number in ic_placed.pin_world_coords:
+                        target_pin_pts.append(ic_placed.pin_world_coords[p.pad_number])
+
+            if target_pin_pts:
+                # Pick first unassigned pin or mean if multiple adjacent
+                px, py = target_pin_pts[0]
+                if len(target_pin_pts) > 1:
+                    # Spread multiple decoupling caps across different power pins on the same IC
+                    already_paired_same_ic = sum(
+                        1 for k in diagnostics.decoupling_distances_mm if k.startswith(f"{ic_des}:")
+                    )
+                    px, py = target_pin_pts[already_paired_same_ic % len(target_pin_pts)]
+            else:
+                px, py = ic_placed.x_mm, ic_placed.y_mm
+
+            # Support true double-sided backside placement directly beneath SMD IC power pin!
+            if (
+                dp.preferred_side == "BACKSIDE_UNDER_IC"
+                and allow_double_side
+                and not _is_through_hole_component(ic_comp)
+            ):
+                back_side: BoardSide = "BOTTOM" if ic_placed.layer == "TOP" else "TOP"
+                sides = [back_side, ic_placed.layer]
+            else:
+                sides = preferred_sides_for(cap_des)
+
+            ok = spiral_place(
+                cap_des,
+                px,
+                py,
+                sides,
+                step_mm=0.5,
+                max_radius_mm=max(dp.max_distance_mm * 3.0, 12.0),
+                pin_target=(dp.target_power_net, px, py),
+            )
+            if ok and cap_des in placed:
+                cap_p = placed[cap_des]
+                cap_pwr_pts = [
+                    cap_p.pin_world_coords[p.pad_number]
+                    for p in comp_map[cap_des].pins
+                    if p.net == dp.target_power_net and p.pad_number in cap_p.pin_world_coords
+                ]
+                if cap_pwr_pts and target_pin_pts:
+                    dist = min(
+                        math.hypot(cx - tx, cy - ty)
+                        for cx, cy in cap_pwr_pts
+                        for tx, ty in target_pin_pts
+                    )
+                else:
+                    dist = math.hypot(cap_p.x_mm - px, cap_p.y_mm - py)
+                diagnostics.decoupling_distances_mm[f"{ic_des}:{cap_des}"] = round(dist, 3)
+
+        # Proximity groups (e.g., crystal + load caps around MCU clock pins)
+        for pg in plan.proximity_groups:
+            if pg.anchor_designator not in placed:
+                continue
+            anc = placed[pg.anchor_designator]
+            anc_comp = comp_map[pg.anchor_designator]
+            clk_pts = [
+                anc.pin_world_coords[p.pad_number]
+                for p in anc_comp.pins
+                if p.net and net_type_map.get(p.net) == "CLOCK" and p.pad_number in anc.pin_world_coords
+            ]
+            ax = sum(p[0] for p in clk_pts) / len(clk_pts) if clk_pts else anc.x_mm
+            ay = sum(p[1] for p in clk_pts) / len(clk_pts) if clk_pts else anc.y_mm
+
+            for mem in pg.member_designators:
+                if mem not in comp_map or mem in placed:
+                    continue
+                sides = [anc.layer] if pg.same_side_required else preferred_sides_for(mem)
+                spiral_place(mem, ax, ay, sides, step_mm=0.5, max_radius_mm=max(pg.max_radius_mm * 2.5, 12.0))
+
+        # ---------------- STAGE 4: Remaining passives, LEDs, keys & misc ----------------
+        remaining = [d for d in sorted(comp_map) if d not in placed]
+        # Place larger remaining parts first
+        remaining.sort(key=lambda d: (-(comp_map[d].body_size_mm.width * comp_map[d].body_size_mm.height), d))
+
+        for des in remaining:
+            c = comp_map[des]
+            region = comp_zone_region.get(des, "CENTER")
+            nx, ny = REGION_ANCHORS_NORM.get(region, (0.5, 0.5))
+            z_x = bx.min_x + bx.width * nx
+            z_y = bx.min_y + bx.height * ny
+
+            # Net-driven centroid toward already placed neighbors
+            pts: list[tuple[float, float, float]] = []
+            for p in c.pins:
+                if not p.net:
+                    continue
+                ntype = net_type_map.get(p.net, "SIGNAL")
+                if ntype == "GROUND":
+                    continue
+                w = 3.0 if ntype in {"DIFF", "CLOCK", "ANALOG"} else (2.0 if ntype == "SIGNAL" else 1.0)
+                for other_des, opl in placed.items():
+                    for op in comp_map[other_des].pins:
+                        if op.net == p.net:
+                            ox, oy = opl.pin_world_coords.get(op.pad_number, (opl.x_mm, opl.y_mm))
+                            pts.append((ox, oy, w))
+            if pts:
+                wsum = sum(w for _, _, w in pts)
+                tx = 0.72 * (sum(x * w for x, _, w in pts) / wsum) + 0.28 * z_x
+                ty = 0.72 * (sum(y * w for _, y, w in pts) / wsum) + 0.28 * z_y
+            else:
+                tx, ty = z_x, z_y
+
+            ok = spiral_place(des, tx, ty, preferred_sides_for(des), step_mm=0.6)
+            if not ok:
+                # Emergency fallback: allow opposite side if single-side was saturated
+                ok2 = spiral_place(des, board_center[0], board_center[1], ["TOP", "BOTTOM"], step_mm=0.5)
+                if not ok2:
+                    diagnostics.warnings.append(f"Could not find legal pose for {des}; keeping original pose.")
+
+        # ---------------- STAGE 5: Independent geometric self-verification ----------------
+        placed_list = list(placed.values())
+        for i in range(len(placed_list)):
+            a = placed_list[i]
+            if not board_poly.buffer(0.05).covers(a.body_polygon):
+                diagnostics.out_of_board_count += 1
+            for hob in hole_obstacles:
+                if a.body_polygon.intersects(hob):
+                    diagnostics.hole_violation_count += 1
+                    break
+            check_sides_a: list[BoardSide] = ["TOP", "BOTTOM"] if a.mount_type in {"THT", "MIXED"} else [a.layer]
+            for s in check_sides_a:
+                if any(a.body_polygon.intersects(ko) for ko in keepout_by_side[s]):
+                    diagnostics.keepout_violation_count += 1
+                    break
+            for j in range(i + 1, len(placed_list)):
+                b = placed_list[j]
+                same_conflict_layer = (
+                    a.layer == b.layer
+                    or a.mount_type in {"THT", "MIXED"}
+                    or b.mount_type in {"THT", "MIXED"}
+                )
+                if same_conflict_layer and a.body_polygon.intersects(b.body_polygon):
+                    # True overlap (area > 1e-4 mm^2)
+                    if a.body_polygon.intersection(b.body_polygon).area > 1e-4:
+                        diagnostics.overlap_count += 1
+
+        return LegalizedLayout(
+            placements=placed,
+            diagnostics=diagnostics,
+            board_outline_mm=list(context.board.outline_polygon_mm),
+        )
