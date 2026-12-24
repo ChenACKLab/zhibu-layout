@@ -1,0 +1,107 @@
+# L1 通用硬件 PCB 布局规范库（规则级确定性知识，可被 Legalizer 与评估器直接量化）
+schema_version: "1.0"
+
+rules:
+  - rule_id: "R-DEC-001"
+    category: "DECOUPLING"
+    priority: "P0"
+    title: "电源去耦电容紧贴目标芯片电源引脚"
+    description: "所有连接电源轨与地之间的去耦电容（0.1uF/100nF 等）须优先布置在目标芯片电源引脚最近可行位，缩短高频回流环路；双面模式下允许背贴在芯片正下方。"
+    applies_to_categories: ["DECOUPLING_CAP"]
+    params:
+      max_distance_mm: 3.5
+      prefer_same_side: true
+      allow_backside_under_ic_when_double_side: true
+    excerpt: "去耦电容应尽量靠近芯片电源与地引脚，回路电感最小化，目标焊盘中心距不超过 3.5 mm。"
+
+  - rule_id: "R-XTAL-001"
+    category: "CRYSTAL_CLOCK"
+    priority: "P0"
+    title: "无源晶振与负载电容紧贴 MCU 时钟引脚"
+    description: "外部晶振及其匹配负载电容须紧靠 MCU OSC_IN/OSC_OUT 引脚同面布置，形成紧凑对称时钟岛，远离高频大电流电源回路与板边干扰源。"
+    applies_to_categories: ["CRYSTAL"]
+    params:
+      max_distance_mm: 6.0
+      same_side_required: true
+      keep_away_from_power_ic_mm: 5.0
+    excerpt: "晶振与负载电容与 MCU 时钟引脚直线距离建议 ≤ 6.0 mm，且须同面紧凑摆放。"
+
+  - rule_id: "R-EDGE-001"
+    category: "EDGE_CONNECTOR"
+    priority: "P0"
+    title: "对外接口与接插件锁定板边且插口朝外"
+    description: "USB Type-C、排针、电源座、拨动/轻触按键等外部交互器件须贴靠板边布置并锁定朝向向外（OUTWARD），严禁被板内其他器件阻挡插拔方向。"
+    applies_to_categories: ["INTERFACE_CONN"]
+    params:
+      required_facing: "OUTWARD"
+      flush_to_edge: true
+      max_edge_inset_mm: 4.5
+    excerpt: "板边接插件应贴边布置且接口朝向板外，避免插头干涉与线缆拉扯。"
+
+  - rule_id: "R-HOLE-001"
+    category: "MOUNTING_KEEPOUT"
+    priority: "P0"
+    title: "安装孔螺丝头及垫片禁布区避让"
+    description: "所有元器件外框与焊盘必须严格避开安装孔禁布半径（通常为钻孔直径 × 0.9 或半径 + 1.2 mm），防止装配螺母/铜柱压损贴片元件或造成短路。"
+    applies_to_board_feature: "mounting_holes"
+    params:
+      extra_clearance_mm: 0.3
+    excerpt: "任何器件封装外轮廓不得侵入安装孔禁布圆，并保留至少 0.3 mm 工艺余量。"
+
+  - rule_id: "R-PWR-001"
+    category: "THERMAL_POWER_LOOP"
+    priority: "P0"
+    title: "LDO / 电源管理芯片输入输出滤波电容紧耦合"
+    description: "电源稳压芯片（LDO/DC-DC）的输入与输出大电容（如 10uF）应紧靠 VIN/VOUT 引脚就近摆放，功率回路短而宽，并保留足够散热铜皮空间。"
+    applies_to_categories: ["POWER_IC"]
+    params:
+      max_filter_cap_distance_mm: 5.5
+      min_power_trace_width_mm: 0.4
+    excerpt: "稳压器输入/输出电容紧靠对应引脚（≤ 5.5 mm），电源走线加粗至 ≥ 0.4 mm。"
+
+  - rule_id: "R-DIFF-001"
+    category: "DIFF_PAIR"
+    priority: "P0"
+    title: "高速差分对等长并行且最小化换层"
+    description: "USB D+/D- 等差分对信号应保持对称并行布线，尽量在同一参考层内直达目标芯片，避免不必要过孔并控制对内等长差。"
+    applies_to_board_feature: "diff_pairs"
+    params:
+      max_skew_mm: 2.0
+      max_vias_per_pair: 2
+      keep_straight_path: true
+    excerpt: "USB 2.0 差分对尽量同层短距直连，对内长度偏差控制在 2.0 mm 以内。"
+
+  - rule_id: "R-SIDE-001"
+    category: "ASSEMBLY_SIDE_POLICY"
+    priority: "P1"
+    title: "按板层与布局密度自适应单/双面贴片策略"
+    description: "2 层常规密度板优先采用单面贴片（TOP）以降低 SMT 钢网与手焊成本；4 层及以上或高密度板允许启用双面贴片（DOUBLE_SIDE_ALLOWED），并对 THT 通孔器件执行双面跨层占板避让。"
+    applies_to_board_feature: "always"
+    params:
+      two_layer_default_mode: "SINGLE_SIDE_PREFERRED"
+      multilayer_default_mode: "DOUBLE_SIDE_ALLOWED"
+      high_density_area_ratio_threshold: 0.42
+      single_side_min_ratio: 0.85
+    excerpt: "低密度 2 层板默认顶面贴片优先（单面占比 ≥ 85%），4 层/高密度板自动开放双面布局能力。"
+
+  - rule_id: "R-STACK-001"
+    category: "STACKUP_REFERENCE"
+    priority: "P1"
+    title: "按物理叠层配置完整 GND 参考平面与铺铜"
+    description: "2 层板在 TOP/BOTTOM 两面进行 GND 铺铜并打地过孔缝合；4 层及以上多层板优先利用内电层提供完整连续地平面，减少信号回流阻抗。"
+    applies_to_board_feature: "always"
+    params:
+      two_layer_pour_layers: ["TOP", "BOTTOM"]
+      four_layer_pour_layers: ["TOP", "INNER_1", "INNER_2", "BOTTOM"]
+    excerpt: "保持完整 GND 参考平面是抑制 EMI 与降低回路电感的基础措施。"
+
+  - rule_id: "R-VIA-001"
+    category: "VIA_BUDGET"
+    priority: "P1"
+    title: "低冗余过孔与短距同层直连偏好"
+    description: "优先通过合理分区与器件旋转消除飞线交叉，短距离局部互连尽量同层走线，控制每条普通信号网络过孔数不超过 2 个。"
+    applies_to_board_feature: "always"
+    params:
+      max_vias_per_signal_net: 2
+      minimize_vias: true
+    excerpt: "先通过优化器件相对方位与朝向解开飞线，再布线以显著减少冗余过孔。"

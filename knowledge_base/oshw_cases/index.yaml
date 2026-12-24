@@ -1,0 +1,24 @@
+# L2 开源硬件（OSHW）经典参考布局经验索引
+# 仅用于提供可溯源的分区拓扑与工程参考，不编造芯片电气参数
+schema_version: "1.0"
+
+cases:
+  - case_id: "OSHW-USB-TTL-001"
+    title: "经典开源 Type-C CH340C USB-TTL 串口模块布局拓扑"
+    source_url: "https://oshwhub.com/explore?wd=CH340C+Type-C"
+    match_mpns: ["CH340C", "CH340G", "CH340N"]
+    category: "GENERAL"
+    priority: "P1"
+    description: "建议采用左-中-右信号流直线布局：左侧板边放置 Type-C 接口与 CC 下拉电阻，紧接中左放置 CH340C 使 USB D+/D- 最短直连，LDO 稳压置于上/下独立电源岛，右侧板边放置 2.54mm 串口排针与状态 LED。"
+    params:
+      recommended_flow: "WEST(USB-C) -> CENTER(CH340C) -> EAST(UART_HEADER)"
+
+  - case_id: "OSHW-STM32-MINSYS-001"
+    title: "经典开源 STM32F103C8T6 核心板分区与晶振布局经验"
+    source_url: "https://oshwhub.com/explore?wd=STM32F103C8T6"
+    match_mpns: ["STM32F103"]
+    category: "GENERAL"
+    priority: "P1"
+    description: "将 STM32 主控置于板中区域，USB-C 与 3.3V LDO 布置在同一端板边缩短 5V 路径，HSE 晶振与 22pF 电容紧贴 Pin 5/6 一侧，SWD 调试排针置于另一端板边。"
+    params:
+      recommended_flow: "WEST(USB-C + LDO) -> CENTER(STM32 + XTAL) -> EAST(SWD/IO_HEADER)"
