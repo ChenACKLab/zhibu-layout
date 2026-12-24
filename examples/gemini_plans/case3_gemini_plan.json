@@ -111,6 +111,32 @@
     }
   ],
   "proximity_groups": [],
+  "ordered_chains": [
+    {
+      "chain_id": "PC-VIN",
+      "kind": "POWER_ENTRY",
+      "designators": ["J1", "C1", "U1", "C2"],
+      "rationale": "5V 供电入口紧连 ME6211 稳压输入输出滤波电容"
+    }
+  ],
+  "power_delivery_plan": [
+    {
+      "net_name": "VIN",
+      "expected_current_a": 1.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["J1", "C1", "U1"],
+      "rationale": "5V 供电入口局部高优先级电源铜皮直连"
+    },
+    {
+      "net_name": "3V3",
+      "expected_current_a": 0.5,
+      "preferred_carrier": "INNER_PLANE",
+      "pour_anchor_designators": ["U1", "C2"],
+      "rationale": "4 层板 INNER_2 专供 3V3 电源内电层并执行 20H 板边额外内缩"
+    }
+  ],
+  "crystal_protections": [],
+  "power_routing_order": "AFTER_SIGNALS",
   "routing_priorities": [
     {
       "rank": 1,

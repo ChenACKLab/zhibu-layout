@@ -124,6 +124,32 @@
     }
   ],
   "proximity_groups": [],
+  "ordered_chains": [
+    {
+      "chain_id": "PC-VBUS",
+      "kind": "POWER_ENTRY",
+      "designators": ["J1", "C1", "U1"],
+      "rationale": "Type-C VBUS 入口经 C1 输入电容直达 U1(AMS1117-3.3) VIN，形成短宽大电流通道"
+    }
+  ],
+  "power_delivery_plan": [
+    {
+      "net_name": "VBUS",
+      "expected_current_a": 1.5,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["J1", "C1", "U1"],
+      "rationale": "USB-C VBUS 入口采用局部高优先级电源铜皮叠加多档加粗主干承载大电流"
+    },
+    {
+      "net_name": "3V3",
+      "expected_current_a": 0.8,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U1", "C2"],
+      "rationale": "AMS1117 3.3V 主供电采用按焊盘与 IPC 严算的多档加粗主干与细脚颈缩"
+    }
+  ],
+  "crystal_protections": [],
+  "power_routing_order": "AFTER_SIGNALS",
   "routing_priorities": [
     {
       "rank": 1,

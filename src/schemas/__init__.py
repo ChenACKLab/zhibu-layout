@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .board_context import BoardContext
+from .engineering_profile import EngineeringProfile, load_engineering_profile
 from .eval_report import EvalReport
 from .layout_constraints import LayoutConstraints
 from .layout_plan import LayoutPlan
@@ -36,6 +37,8 @@ def export_json_schemas(output_dir: Path) -> list[Path]:
 
 __all__ = [
     "BoardContext",
+    "EngineeringProfile",
+    "load_engineering_profile",
     "LayoutConstraints",
     "LayoutPlan",
     "EvalReport",

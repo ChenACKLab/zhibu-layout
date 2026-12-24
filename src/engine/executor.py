@@ -1,4 +1,9 @@
-"""Module 4 executor: Legalize placement, write back to `.eprj3`, autoroute (builtin / Freerouting), pour GND, and save."""
+"""Module 4 V2 executor:
+  - Computes strict IPC-2152 + pad-geometry bounded power plans (trace width ladders + local copper pours)
+  - Legalizes placement with screw-head keepouts, edge alignment, pin-facing rotation & ordered chains
+  - Generates crystal NO_POURS/NO_WIRES + GND Via Fence + decoupling/thermal/stitching vias
+  - Executes hardware-first staged locked routing, copper pours, and `.eprj3` writeback
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,7 @@ import base64
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,9 +20,12 @@ from shapely.geometry import Polygon
 from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
 from src.bridge.units import mm_to_mil
 from src.schemas.board_context import BoardContext
+from src.schemas.engineering_profile import EngineeringProfile, load_engineering_profile
 from src.schemas.layout_plan import LayoutPlan
 
 from .legalizer import DeterministicLegalizer, LegalizedLayout
+from .power_calc import PowerNetPlan, compute_power_net_plans
+from .v2_geometry import V2GeometryBundle, build_v2_geometry_bundle
 
 APPLY_ROUTE_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "apply_layout_and_route.js"
 IMPORT_SES_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "import_ses_and_pour.js"
@@ -49,6 +57,8 @@ class EngineExecutionResult:
     saved: bool
     engine_latency_sec: float
     warnings: list[str]
+    power_plans: list[PowerNetPlan] = field(default_factory=list)
+    v2_stats: dict[str, Any] = field(default_factory=dict)
 
 
 def _build_pour_polygon_mil(context: BoardContext, inset_mm: float = 0.35) -> list[Any]:
@@ -67,7 +77,6 @@ def _build_pour_polygon_mil(context: BoardContext, inset_mm: float = 0.35) -> li
             (bx.max_x - inset_mm, bx.max_y - inset_mm),
             (bx.min_x + inset_mm, bx.max_y - inset_mm),
         ]
-    # Format: [x0, y0, 'L', x1, y1, x2, y2, ..., x0, y0]
     arr: list[Any] = [mm_to_mil(coords[0][0]), mm_to_mil(coords[0][1]), "L"]
     for x, y in coords[1:]:
         arr.extend([mm_to_mil(x), mm_to_mil(y)])
@@ -79,11 +88,7 @@ def _compute_connector_shell_keepouts_mil(
     context: BoardContext,
     legalized: LegalizedLayout,
 ) -> list[dict[str, Any]]:
-    """Derive temporary NO_WIRES keepout zones over MIXED-mount edge connector metal shells.
-
-    Prevents autorouters from taking shortcuts underneath USB-C / shielded connector housings
-    and colliding with NPTH plastic alignment slots.
-    """
+    """Derive temporary NO_WIRES keepout zones over MIXED-mount edge connector metal shells."""
     keepouts: list[dict[str, Any]] = []
     comp_map = {c.designator: c for c in context.components}
     for des, placed in legalized.placements.items():
@@ -103,7 +108,6 @@ def _compute_connector_shell_keepouts_mil(
         if not smd_pts or not tht_pts:
             continue
 
-        # Determine which axis separates SMD pin row from the connector shell body
         smd_xs = [pt[0] for pt in smd_pts]
         smd_ys = [pt[1] for pt in smd_pts]
         tht_xs = [pt[0] for pt in tht_pts]
@@ -113,8 +117,6 @@ def _compute_connector_shell_keepouts_mil(
         tht_cx = sum(tht_xs) / len(tht_xs)
         tht_cy = sum(tht_ys) / len(tht_ys)
 
-        # Keepout spans between outer shell pins and 0.55 mm shy of the SMD pin row;
-        # use layer 12 (MULTI) because NPTH alignment slots cut through ALL PCB layers!
         margin = 0.55
         if abs(smd_cx - tht_cx) >= abs(smd_cy - tht_cy):
             y0, y1 = min(smd_ys) - 1.2, max(smd_ys) + 1.2
@@ -130,11 +132,10 @@ def _compute_connector_shell_keepouts_mil(
                 y0, y1 = max(smd_ys) + margin, max(tht_ys) - 0.2
 
         if (x1 - x0) >= 0.8 and (y1 - y0) >= 0.8:
-            # EasyEDA rect: ['R', x_left, y_top, width, height, 0, 0]
             keepouts.append(
                 {
-                    "name": f"_ZHIBU_SHELL_KO_{des}",
-                    "layerId": 12,  # EPCB_LayerId.MULTI (blocks TOP/BOTTOM/INNER through-board slot zone)
+                    "name": f"_ZP_SHELL_KO_{des}",
+                    "layerId": 12,  # EPCB_LayerId.MULTI
                     "polygonMil": [
                         "R",
                         mm_to_mil(x0),
@@ -149,83 +150,118 @@ def _compute_connector_shell_keepouts_mil(
     return keepouts
 
 
-def _build_engine_config(
+def _build_engine_and_staged_plan(
     context: BoardContext,
     plan: LayoutPlan,
+    power_plans: list[PowerNetPlan],
+    profile: EngineeringProfile,
     pour_layer_ids: list[int],
-) -> dict[str, Any]:
-    """Translate high-level `LayoutPlan` routing/via/pour policies into JLCEDA ULTRA_FAST `engineConfig` (mil)."""
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Build ULTRA_FAST engineConfig, stagedPlan, and native PCB_Drc powerRuleConfig."""
     min_clr_mil = max(6.5, mm_to_mil(context.design_rules.min_clearance_mm) + 1.0)
-    min_w_mil = max(6.0, mm_to_mil(context.design_rules.min_trace_width_mm))
-    via_drill_mil = max(12.0, mm_to_mil(context.design_rules.min_via_drill_mm))
-    via_dia_mil = max(24.0, mm_to_mil(context.design_rules.min_via_diameter_mm))
-
+    sig_w_mil = round(max(6.0, mm_to_mil(profile.electrical.default_signal_width_mm)), 1)
+    diff_w_mil = round(max(6.0, mm_to_mil(profile.electrical.default_diff_width_mm)), 1)
+    diff_gap_mil = round(max(6.0, mm_to_mil(profile.electrical.default_diff_gap_mm)), 1)
+    via_drill_mil = round(max(12.0, mm_to_mil(profile.routing_and_vias.via_drill_mm)), 1)
+    via_dia_mil = round(max(24.0, mm_to_mil(profile.routing_and_vias.via_diameter_mm)), 1)
     base_via_cost = 25 if plan.via_policy.minimize_vias else 10
 
-    classes: list[dict[str, Any]] = []
-    # Power nets get wider widths and higher priority
-    power_nets = [n.name for n in context.nets if n.net_type == "POWER"]
-    if power_nets:
-        classes.append(
+    # Partition nets strictly by electrical role
+    diff_nets: set[str] = set()
+    for dp in context.design_rules.diff_pairs:
+        diff_nets.add(dp.pos_net)
+        diff_nets.add(dp.neg_net)
+
+    stage1_nets: list[str] = []
+    power_nets: list[str] = []
+    signal_nets: list[str] = []
+    all_non_gnd: list[str] = []
+
+    for n in context.nets:
+        if n.net_type == "GROUND" or n.name.upper() == "GND":
+            continue
+        all_non_gnd.append(n.name)
+        if n.name in diff_nets or n.net_type in {"DIFF", "CLOCK", "ANALOG"}:
+            stage1_nets.append(n.name)
+        elif n.net_type == "POWER":
+            power_nets.append(n.name)
+        else:
+            signal_nets.append(n.name)
+
+    # Strictly calculated per-power-net classes (pad-bounded + IPC-2152!)
+    power_classes: list[dict[str, Any]] = []
+    power_rule_nets: list[dict[str, Any]] = []
+    pad_connections: dict[str, str] = {}
+    for idx, pspec in enumerate(power_plans):
+        power_classes.append(
             {
-                "name": "ZHIBU_POWER",
-                "nets": power_nets,
-                "widths": [16.0, 12.0, 8.0],
-                "neck": 6.0,
-                "priority": 90,
-                "viaCost": max(10, base_via_cost - 8),
+                "name": f"ZP_PWR_{pspec.net_name}",
+                "nets": [pspec.net_name],
+                "widths": pspec.widths_mil,
+                "neck": pspec.neck_mil,
+                "priority": max(70, 100 - idx * 5),
+                "viaCost": max(10, base_via_cost - 6),
             }
         )
-    clock_nets = [n.name for n in context.nets if n.net_type == "CLOCK"]
-    if clock_nets:
-        classes.append(
+        power_rule_nets.append(
             {
-                "name": "ZHIBU_CLOCK",
-                "nets": clock_nets,
-                "width": max(8.0, min_w_mil),
-                "priority": 95,
-                "viaCost": base_via_cost + 20,
+                "netName": pspec.net_name,
+                "trunkMm": pspec.trunk_width_mm,
+                "neckMm": pspec.neck_mm,
+            }
+        )
+        pad_connections[pspec.net_name] = pspec.pad_connection_mode
+
+    stage1_classes: list[dict[str, Any]] = []
+    clk_nets = [n.name for n in context.nets if n.net_type == "CLOCK"]
+    analog_nets = [n.name for n in context.nets if n.net_type == "ANALOG"]
+    if clk_nets:
+        stage1_classes.append(
+            {
+                "name": "ZP_CLOCK",
+                "nets": clk_nets,
+                "width": sig_w_mil,
+                "neck": 6.0,
+                "priority": 100,
+                "viaCost": 500,
                 "layers": [1],
             }
         )
-    classes.append(
+    if analog_nets:
+        stage1_classes.append(
+            {
+                "name": "ZP_ANALOG",
+                "nets": analog_nets,
+                "width": sig_w_mil,
+                "neck": 6.0,
+                "priority": 95,
+                "viaCost": 300,
+                "layers": [1],
+            }
+        )
+    if not stage1_classes and stage1_nets:
+        stage1_classes.append(
+            {
+                "name": "ZP_HS_DEFAULT",
+                "nets": stage1_nets,
+                "width": diff_w_mil,
+                "neck": 6.0,
+                "priority": 95,
+                "viaCost": 300,
+                "layers": [1, 2],
+            }
+        )
+
+    signal_classes = [
         {
-            "name": "ZHIBU_DEFAULT",
+            "name": "ZP_SIGNAL",
             "nets": ["*"],
-            "width": max(8.0, min_w_mil),
+            "width": sig_w_mil,
             "neck": 6.0,
             "priority": 50,
             "viaCost": base_via_cost,
         }
-    )
-
-    # Explicit stackup layer strategy (crucial for 4+ layer boards: SIG / GND / PWR / SIG)
-    layer_options: list[dict[str, Any]] = []
-    pours_decl: list[dict[str, Any]] = []
-    if context.stackup.copper_layer_count >= 4:
-        # Pick primary power rail (most pins) for Inner2 if present, else GND
-        pwr_sorted = sorted(
-            [n for n in context.nets if n.net_type == "POWER"],
-            key=lambda n: -len(n.pin_refs),
-        )
-        inner2_net = pwr_sorted[0].name if pwr_sorted else "GND"
-        layer_options = [
-            {"id": 1, "use": "signal"},
-            {"id": 15, "use": "none"},
-            {"id": 16, "use": "none"},
-            {"id": 2, "use": "signal"},
-        ]
-        # Additional inner layers on 6+/8+ layer boards default to signal
-        for lid in range(17, 15 + max(0, context.stackup.copper_layer_count - 2)):
-            layer_options.append({"id": lid, "use": "signal"})
-        pours_decl = [
-            {"layer": 1, "net": "GND"},
-            {"layer": 15, "net": "GND"},
-            {"layer": 16, "net": inner2_net},
-            {"layer": 2, "net": "GND"},
-        ]
-    else:
-        pours_decl = [{"layer": lid, "net": "GND"} for lid in pour_layer_ids if lid in {1, 2}]
+    ]
 
     extra_pairs: list[dict[str, str]] = []
     pair_classes: list[dict[str, Any]] = []
@@ -236,46 +272,73 @@ def _build_engine_config(
             pair_names.append(dp.name)
         pair_classes.append(
             {
-                "name": "ZHIBU_DIFF",
+                "name": "ZP_DIFF",
                 "pairs": pair_names,
-                "width": 8.0,
-                "gap": 6.0,
+                "width": diff_w_mil,
+                "gap": min(6.0, diff_gap_mil),
                 "guard": 8.0,
-                "viaCost": base_via_cost + 25,
+                "viaCost": 400,
                 "layers": [1, 2],
             }
         )
 
-    cfg: dict[str, Any] = {
-        "rules": {
-            "clearance": round(min_clr_mil, 2),
-            "padClearance": round(min_clr_mil, 2),
-            "edge": 12.0,
-            "width": round(max(8.0, min_w_mil), 2),
-            "via": {"d": round(via_dia_mil, 2), "h": round(via_drill_mil, 2)},
-        },
-        "classes": classes,
-        "pours": pours_decl,
+    rules_dict: dict[str, Any] = {
+        "clearance": round(min_clr_mil, 2),
+        "padClearance": round(min_clr_mil, 2),
+        "edge": 12.0,
+        "width": sig_w_mil,
+        "via": {"d": via_dia_mil, "h": via_drill_mil},
     }
-    if layer_options:
-        cfg["layers"] = layer_options
+    if profile.routing_and_vias.forbid_via_in_smd_pad:
+        rules_dict["viaInPadMin"] = 9999.0  # Disables via-in-pad in ULTRA_FAST!
+        rules_dict["viaPadGap"] = round(min_clr_mil, 2)
+
+    engine_cfg: dict[str, Any] = {
+        "rules": rules_dict,
+        "classes": power_classes + stage1_classes + signal_classes,
+    }
     if extra_pairs:
-        cfg["extraPairs"] = extra_pairs
-        cfg["pairClasses"] = pair_classes
-    return cfg
+        engine_cfg["extraPairs"] = extra_pairs
+        engine_cfg["pairClasses"] = pair_classes
+
+    # Resolve signal vs power order from plan or engineer profile
+    profile_order = "AFTER_SIGNALS" if profile.routing_and_vias.power_routing_order == "after_signals" else "JOINT_WITH_CLASS_RULES"
+    effective_order = plan.power_routing_order or profile_order
+
+    staged_plan: dict[str, Any] = {
+        "enabled": context.stackup.copper_layer_count <= 2,
+        "powerRoutingOrder": effective_order,
+        "allNonGndNets": all_non_gnd,
+        "stage1Nets": stage1_nets,
+        "signalNets": signal_nets,
+        "powerNets": power_nets,
+        "stage1Classes": stage1_classes,
+        "signalClasses": signal_classes,
+        "powerClasses": power_classes,
+    }
+
+    power_rule_config: dict[str, Any] = {
+        "thermalSpokeWidthMm": profile.electrical.thermal_spoke_width_mm,
+        "padConnections": pad_connections,
+        "powerNets": power_rule_nets,
+    }
+
+    return engine_cfg, staged_plan, power_rule_config
 
 
 class LayoutEngineExecutor:
-    """Executes deterministic legalization + native JLCEDA Pro writeback, routing, and copper pour."""
+    """Executes deterministic V2 legalization, IPC/pad power calc, staged locked routing, active vias, and copper pours."""
 
     def __init__(
         self,
         *,
         cli: LcedaCli | None = None,
+        profile: EngineeringProfile | None = None,
         legalizer: DeterministicLegalizer | None = None,
     ) -> None:
         self.cli = cli or LcedaCli()
-        self.legalizer = legalizer or DeterministicLegalizer()
+        self.profile = profile or load_engineering_profile()
+        self.legalizer = legalizer or DeterministicLegalizer(profile=self.profile)
 
     def execute(
         self,
@@ -291,23 +354,30 @@ class LayoutEngineExecutor:
         t0 = time.perf_counter()
         warnings: list[str] = []
 
-        # 1. Deterministic legalization (zero LLM coordinates)
+        # 1. Deterministic IPC-2152 + Pad-Bounded Power Calculation
+        power_plans = compute_power_net_plans(context, plan, self.profile)
+
+        # 2. Deterministic V2 Legalization (zero LLM coordinates)
         legalized = self.legalizer.legalize(context, plan)
         warnings.extend(legalized.diagnostics.warnings)
 
+        # 3. Deterministic V2 Geometry (Crystal Keepout + Via Fence + Decoupling/Thermal Vias + Local Power Pours + Stitch Vias)
+        v2_geom: V2GeometryBundle = build_v2_geometry_bundle(
+            context, legalized, plan, power_plans, self.profile
+        )
+
         # Build EDA writeback payload (mm -> mil)
-        placements_payload = []
-        for p in sorted(legalized.placements.values(), key=lambda x: x.designator):
-            placements_payload.append(
-                {
-                    "primitiveId": p.primitive_id,
-                    "designator": p.designator,
-                    "layerId": LAYER_NAME_TO_EDA_ID.get(p.layer, 1),
-                    "xMil": mm_to_mil(p.x_mm),
-                    "yMil": mm_to_mil(p.y_mm),
-                    "rotationDeg": round(p.rotation_deg % 360.0, 2),
-                }
-            )
+        placements_payload = [
+            {
+                "primitiveId": p.primitive_id,
+                "designator": p.designator,
+                "layerId": LAYER_NAME_TO_EDA_ID.get(p.layer, 1),
+                "xMil": mm_to_mil(p.x_mm),
+                "yMil": mm_to_mil(p.y_mm),
+                "rotationDeg": round(p.rotation_deg % 360.0, 2),
+            }
+            for p in sorted(legalized.placements.values(), key=lambda x: x.designator)
+        ]
 
         pour_layer_ids = [
             LAYER_NAME_TO_EDA_ID[lyr]
@@ -316,8 +386,11 @@ class LayoutEngineExecutor:
         ]
         if not pour_layer_ids:
             pour_layer_ids = [1, 2]
-        pour_poly_mil = _build_pour_polygon_mil(context, inset_mm=0.35)
-        engine_config = _build_engine_config(context, plan, pour_layer_ids)
+        pour_poly_mil = _build_pour_polygon_mil(context, inset_mm=self.profile.mechanical.pour_board_inset_mm)
+
+        engine_config, staged_plan, power_rule_config = _build_engine_and_staged_plan(
+            context, plan, power_plans, self.profile, pour_layer_ids
+        )
         shell_keepouts = _compute_connector_shell_keepouts_mil(context, legalized)
 
         freerouting_jar = os.environ.get("FREEROUTING_JAR_PATH", "").strip()
@@ -330,15 +403,11 @@ class LayoutEngineExecutor:
             )
 
         effective_router_mode = "export_dsn" if use_freerouting else ("none" if router_preference == "none" else "builtin")
-        # JLCEDA Pro v4.1.128 ULTRA_FAST (2) sorts 4-layer IDs [1,2,15,16] numerically and mis-maps
-        # bottom pads onto Inner2 (16). Use native stackup-aware FASTER (0) on 4+ layer boards,
-        # and blazing-fast ULTRA_FAST (2) on 1-2 layer boards.
         route_optimization = 0 if context.stackup.copper_layer_count >= 4 else 2
 
         out_dir = Path(output_project_dir).resolve()
         _, src_eprj3 = resolve_eprj3_entry(project_path)
 
-        # 2. Apply placement, route & pour inside isolated staged session, then sync back to out_dir
         with self.cli.open_eprj3(
             src_eprj3,
             write_back_dir=out_dir,
@@ -356,10 +425,18 @@ class LayoutEngineExecutor:
                     "routerMode": effective_router_mode,
                     "routeOptimization": route_optimization,
                     "engineConfig": engine_config,
+                    "stagedPlan": staged_plan,
+                    "powerRuleConfig": power_rule_config,
                     "shellKeepouts": shell_keepouts,
+                    "crystalKeepouts": [ck.to_eda_mil() for ck in v2_geom.crystal_keepouts],
+                    "crystalGndBridges": v2_geom.crystal_gnd_bridges,
+                    "stage1Vias": [v.to_eda_mil() for v in v2_geom.stage1_vias],
+                    "crystalFenceVias": [v.to_eda_mil() for v in v2_geom.crystal_fence_vias],
+                    "stitchingViaCandidates": [v.to_eda_mil() for v in v2_geom.stitching_via_candidates],
+                    "localPowerPours": [lp.to_eda_mil() for lp in v2_geom.local_power_pours],
                     "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,
                 },
-                timeout_ms=max(120000, (autoroute_timeout_sec + 60) * 1000),
+                timeout_ms=max(240000, (autoroute_timeout_sec + 150) * 1000),
             )
 
             routing_info = res.get("routingInfo") or {}
@@ -412,13 +489,22 @@ class LayoutEngineExecutor:
             if routing_info.get("error"):
                 warnings.append(f"Routing detail: {routing_info['error']}")
 
-        # Verify output .eprj3 actually landed on disk
         _, out_eprj3 = resolve_eprj3_entry(out_dir)
         pcb_files = list((out_dir / "pcb").glob("*.epcb2"))
         if not pcb_files or pcb_files[0].stat().st_size == 0:
             raise RuntimeError(f"Writeback verification failed: no non-empty .epcb2 under {out_dir / 'pcb'}")
 
         latency = round(time.perf_counter() - t0, 3)
+        v2_stats = {
+            "profile": self.profile.profile_name,
+            "ruleApplyInfo": res.get("ruleApplyInfo"),
+            "stages": routing_info.get("stages") or [],
+            "diffTuneResults": res.get("diffTuneResults") or [],
+            "crystalKeepoutCount": res.get("crystalKeepoutCount", 0),
+            "viaStats": res.get("viaStats") or {},
+            "localPowerPours": [lp.name for lp in v2_geom.local_power_pours],
+            "powerCalcTable": [p.to_traceable_dict() for p in power_plans],
+        }
         return EngineExecutionResult(
             output_project_dir=out_dir,
             output_eprj3_file=out_eprj3,
@@ -431,4 +517,6 @@ class LayoutEngineExecutor:
             saved=saved,
             engine_latency_sec=latency,
             warnings=warnings,
+            power_plans=power_plans,
+            v2_stats=v2_stats,
         )

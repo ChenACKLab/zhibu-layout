@@ -215,6 +215,7 @@
             "CRYSTAL",
             "DECOUPLING_CAP",
             "INDUCTOR",
+            "PROTECTION",
             "PASSIVE",
             "LED_KEY",
             "MOUNTING",
@@ -560,6 +561,46 @@
         "abs_y_mm": {
           "title": "Abs Y Mm",
           "type": "number"
+        },
+        "pad_width_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pad Width Mm"
+        },
+        "pad_height_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pad Height Mm"
+        },
+        "min_adj_pitch_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "同器件最近异网焊盘中心距 (mm)",
+          "title": "Min Adj Pitch Mm"
         },
         "is_through_hole": {
           "default": false,

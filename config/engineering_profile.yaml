@@ -1,0 +1,53 @@
+# 智布 Layout (ZonePilot) — 用户可配置硬件工程规范（Engineering Profile）
+# 原则：工艺偏好（铜厚、温升、十字花/全连接、布线阶段顺序、螺丝帽净空、丝印字号等）
+# 全部由使用本工作流的硬件工程师自行决定，严禁在核心算法中写死单一主观偏好。
+
+schema_version: "1.0"
+profile_name: "standard_jlcpcb_1oz"
+
+# 1. 电气与板材工艺参数（用于 IPC-2152 载流线宽严格计算）
+electrical:
+  copper_thickness_oz: 1.0            # 外层铜厚 (oz): 1.0 = 35um, 2.0 = 70um
+  inner_copper_thickness_oz: 0.5      # 4层+内层铜厚 (oz): 0.5 = 17.5um, 1.0 = 35um
+  temp_rise_c: 10.0                   # 允许温升 (°C)，推荐 10°C（保守）或 20°C（紧凑）
+  default_signal_width_mm: 0.2032     # 8 mil 常规信号线宽
+  default_diff_width_mm: 0.2032       # 8 mil 常规差分单线宽（未指定阻抗栈时）
+  default_diff_gap_mm: 0.2032         # 8 mil 差分对边缘距
+  local_power_pour_current_a: 0.8     # 预期电流 >= 此值且具备大焊盘入口链时优先采用局部电源铺铜
+  power_pad_connection: "auto_by_current"  # 可选: "thermal_relief" | "direct_connect" | "auto_by_current"
+  direct_connect_current_threshold_a: 2.0  # 仅在 auto_by_current 时生效: >= 2A 用全连接, < 2A 用十字花
+  thermal_spoke_width_mm: 0.30        # 十字花花桥线宽 (mm)
+
+# 2. 机械与 DFM 安全净空
+mechanical:
+  edge_component_margin_mm: 1.2       # 非锁边器件本体距板边退让距离（防拼板分板掰裂 MLCC）
+  flush_edge_inset_mm: 0.25           # 锁边接插件/按键贴边退让
+  courtyard_gap_mm: 0.75              # 器件间最小外框净空
+  screw_head_diameter_scale: 1.95     # 螺丝帽外径/钻孔径倍率（M3 3.2mm 孔 -> ~6.2mm 螺帽禁布区）
+  screw_head_extra_margin_mm: 0.35    # 螺丝帽外额外电气/装配安全余量
+  pour_board_inset_mm: 0.35           # 外层铺铜距板边内缩
+  inner_power_20h_extra_inset_mm: 0.5 # 4层+内层电源面相对地平面额外内缩（20H 原则）
+  placement_grid_mm: 0.25             # 器件规整对齐网格 (mm)
+
+# 3. 关键布线顺序、地孔与晶振保护
+routing_and_vias:
+  power_routing_order: "after_signals" # 可选: "after_signals"(推荐，先信号后电源) | "joint_with_class_rules"
+  forbid_via_in_smd_pad: true          # 常规工艺严禁 SMD 盘中孔（防回流焊漏锡）
+  via_drill_mm: 0.305                  # 12 mil 标准过孔内径
+  via_diameter_mm: 0.61                # 24 mil 标准过孔外径
+  enable_crystal_protection: true      # 启用晶振顶层 NO_POURS+NO_WIRES、邻层防穿线与外围 GND 过孔包围
+  crystal_no_pour_margin_mm: 0.45      # 晶振本体外扩禁铺铜边距
+  crystal_via_fence_spacing_mm: 2.2    # 晶振外围包地过孔间距
+  enable_decoupling_gnd_vias: true     # 去耦电容 GND 焊盘旁主动落回流地孔
+  decoupling_gnd_via_max_dist_mm: 1.4  # 去耦 GND 焊盘到就近回流孔最大中心距
+  enable_thermal_vias: true            # LDO/功率芯片大散热焊盘旁主动配热过孔
+  enable_board_stitching_vias: true    # 布线完成后在板边及空白铜区补打 SUTURE 缝合地孔
+  stitching_via_pitch_mm: 7.0          # 全板缝合地孔参考间距
+
+# 4. 丝印整理规范（M2 生效）
+silkscreen:
+  enable_legalizer: true
+  designator_height_mm: 0.9            # ~35 mil
+  designator_line_width_mm: 0.15       # ~6 mil
+  allowed_rotations_deg: [0, 90]       # 严禁 180/270 倒置文字
+  add_header_pinout_labels: true       # 为板边排针补充引脚网络功能丝印

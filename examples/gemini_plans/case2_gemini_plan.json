@@ -151,6 +151,41 @@
       "reason": "ST AN2586 Section 3.1：16MHz 晶振与 22pF 负载电容紧贴 PD0/PD1 时钟引脚同面布置"
     }
   ],
+  "ordered_chains": [
+    {
+      "chain_id": "PC-VIN",
+      "kind": "POWER_ENTRY",
+      "designators": ["J1", "C1", "U2", "C2"],
+      "rationale": "5V 入口排针经 C1 滤波直入 ME6211 再经 C2 稳压输出"
+    }
+  ],
+  "power_delivery_plan": [
+    {
+      "net_name": "VIN",
+      "expected_current_a": 1.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["J1", "C1", "U2"],
+      "rationale": "5V 供电入口局部高优先级铜皮直连"
+    },
+    {
+      "net_name": "3V3",
+      "expected_current_a": 0.5,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U2", "C2"],
+      "rationale": "3.3V 主干加粗，进入 STM32 LQFP-48 0.30mm 细引脚前自动安全颈缩"
+    }
+  ],
+  "crystal_protections": [
+    {
+      "crystal_designator": "Y1",
+      "load_cap_designators": ["C6", "C7"],
+      "mcu_designator": "U1",
+      "no_pour_top": true,
+      "no_wires_underneath": true,
+      "via_fence_enabled": true
+    }
+  ],
+  "power_routing_order": "AFTER_SIGNALS",
   "routing_priorities": [
     {
       "rank": 1,

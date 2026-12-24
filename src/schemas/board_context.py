@@ -140,6 +140,9 @@ class PinInfo(BaseModel):
     rel_y_mm: float
     abs_x_mm: float
     abs_y_mm: float
+    pad_width_mm: float | None = Field(default=None, gt=0)
+    pad_height_mm: float | None = Field(default=None, gt=0)
+    min_adj_pitch_mm: float | None = Field(default=None, gt=0, description="同器件最近异网焊盘中心距 (mm)")
     is_through_hole: bool = False
 
 
@@ -150,6 +153,7 @@ ComponentCategory = Literal[
     "CRYSTAL",
     "DECOUPLING_CAP",
     "INDUCTOR",
+    "PROTECTION",
     "PASSIVE",
     "LED_KEY",
     "MOUNTING",

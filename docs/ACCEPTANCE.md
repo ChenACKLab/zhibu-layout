@@ -25,9 +25,9 @@
 
 | 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 实测结果（Google Gemini 主程规划） |
 | :--- | :--- | :--- | :--- | :--- |
-| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：基础解析、去耦吸附、锁边、自动布线、45° 差分等长调谐与独立复验 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.0mm`, 遵从率 100%） |
-| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：16MHz 晶振紧耦合组、多路去耦、按键/SWD 锁边、L2 Datasheet + L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, `365.9mm`, 遵从率 100%） |
-| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、4 层铺铜、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, 仅 3 过孔, 遵从率 100%） |
+| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、IPC+焊盘 `34 mil` 电源与 `_ZP_PWR_VBUS` 局域铺铜、去耦地孔与板周缝合地孔 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.0mm`, **`214.98 mm` (-37.3%)**, 遵从率 100%） |
+| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：Stage-1 锁死 `OSC_IN/OUT`、16MHz 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + 6 颗包地过孔围栏 + 4 颗 MCU 腹地地孔 + `_ZP_PWR_VIN` 局域铜皮、`J2` 竖直锁边、L2+L3 溯源 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`232.47 mm` (-36.5%)**, 遵从率 100%） |
+| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、`INNER_2` `3V3` 20H 电源内电层 + `_ZP_PWR_VIN` 局域铜皮 + 15 颗 `SUTURE` 缝合地孔、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`229.97 mm` (-6.1%)**, 19 过孔含 17 地孔, 遵从率 100%） |
 
 ---
 
@@ -40,3 +40,9 @@
 - **2026-12-24（Step 5）**：完成 `src/engine/`（双面/多层确定性 Legalizer + `PCB_PrimitiveComponent.modify` 事务组写回 + 连接器槽孔 `MULTI` 禁布区保护 + `ULTRA_FAST` 异步自动布线/Freerouting 双通道 + 多层 GND 铺铜），Case 1 实测 100% 布通且 Clearance/Physical/Connection/Netlist DRC 归零（`ACC-05` 通过）。
 - **2026-12-24（Step 6）**：完成 `src/evaluator/`（独立全新会话重开原生 DRC/飞线/走线长/过孔/去耦距离/PNG 截图评估）与 `run_agent.py`（`--max-iters` 闭环自纠偏、`--plan-only` 人在回路门控、`--model` 多厂商一键切换与 `benchmark_summary.csv`）；在线构建 3 个真实 `.eprj3` 基准案例。
 - **2026-12-24（Step 6.5 — 3/3 原生 DRC=0 与 Google Gemini 主程规划闭环验证）**：新增 `--planner-mode agent-plan` 支持宿主 AI Agent（如 Google Gemini）直接提供经强 Schema 与语义护栏校验的高层零坐标规划；在施工引擎中新增事务式 45° 蛇形差分等长调谐器（提交后实时原生 DRC 校验，出现任何间距违例自动 `undoLastCommandGroup` 回滚）。在全部 3 个真实 `.eprj3` 基准案例上以 **Google Gemini** 主程规划完成端到端闭环实测并独立重开会话复验：**3/3 全部达成原生 `DRC=0`、`未布通=0%`、`约束遵从率=100.0%`**（Case 1 USB 差分等长差 `0.000 mm`，Case 2 总走线较规则基线缩短 `20.3%`，Case 3 4 层双面仅 `3` 过孔）；单元测试增至 25/25 全部通过。
+- **2026-12-24（V2-M1 — 硬件工程级重构：工艺档案、IPC+焊盘电源载流、高速先布锁线、晶振隔离与主动地孔）**：
+  1. 新增工程师自定义工艺配置 [`config/engineering_profile.yaml`](../config/engineering_profile.yaml) 与 `src/schemas/engineering_profile.py`（铜厚、温升 ΔT、焊盘十字连接/直连/按电流自适应、信号与电源先后策略、螺帽禁布倍率、晶振保护与过孔规格全可配，不写死主观工艺偏好）；
+  2. 新增 `src/engine/power_calc.py`：联立 IPC-2152/2221 载流公式与真实焊盘几何/邻脚间距约束，自动生成降序线宽阶梯（`widths`/`neck`）、高电流入口**局域高优先级电源铜皮**（`priority=1`，覆盖 Type-C/VIN → 滤波电容 → LDO）及 4 层 `INNER_2` 20H 缩进电源平面，并通过 `overwriteCurrentRuleConfiguration` + `overwriteNetRules` 写回原生规则；
+  3. 升级 `src/engine/legalizer.py`：修复长条排针侧躺问题（Case 2 `J2` 100% 竖直锁边）、螺帽级安装孔避让、0.25mm 格点对齐、去耦电容 GND 朝外极性与晶振负载电容紧贴 `Y1` 引脚吸附、有序信号链与热源隔离；
+  4. 新增 `src/engine/v2_geometry.py` 并重构 `apply_layout_and_route.js`：实现 **Stage 1 高速差分/晶振空板先行 + 原子 DRC/45° 蛇形等长门控并锁定 (`primitiveLock: true`) → Stage 2 默认先信号后电源（`AFTER_SIGNALS`）→ Stage 3 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + 晶振包地过孔围栏 + 去耦/晶振/热/MCU 腹地地孔 + 板周 `SUTURE` 缝合地孔 + Voronoi 最大空隙净距 GND 逃逸**；
+  5. 全量复验结果：**29/29 单元测试通过**；3 个真实 `.eprj3` 工程在同一份最终代码下独立重开会话 **3/3 达成原生 `DRC=0`、`未布通=0%`、`约束遵从率=100.0%`**，总走线长度较 V1 分别缩短 **-37.3%**（Case 1 `214.98 mm`、`USB_DIFF = 0.000 mm`）、**-36.5%**（Case 2 `232.47 mm`）、**-6.1%**（Case 3 `229.97 mm`）。

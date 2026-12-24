@@ -1,0 +1,658 @@
+"""Deterministic V2 geometry builders:
+  - Crystal NO_POURS (TOP) + NO_WIRES (Reference Layer) keepout zones & GND Via Fence
+  - Decoupling close GND return vias & LDO/Power-IC thermal vias (zero via-in-SMD-pad)
+  - High-priority local power copper pour polygons (e.g. Type-C -> Fuse -> Bulk Cap -> LDO)
+  - Board perimeter & open-area SUTURE stitching via candidates
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+from shapely.geometry import MultiPoint, Point, Polygon
+
+from src.bridge.units import mm_to_mil
+from src.schemas.board_context import BoardContext, ComponentInfo
+from src.schemas.engineering_profile import EngineeringProfile
+from src.schemas.layout_plan import LayoutPlan
+
+from .legalizer import LegalizedLayout
+from .power_calc import PowerNetPlan
+
+
+@dataclass
+class KeepoutZoneSpec:
+    name: str
+    layer_id: int  # 1=TOP, 2=BOTTOM, 15=INNER_1, 12=MULTI
+    rule_types: list[int]  # 5=NO_WIRES, 7=NO_POURS
+    polygon_mm: list[tuple[float, float]]
+
+    def to_eda_mil(self) -> dict[str, Any]:
+        pts = self.polygon_mm
+        arr: list[Any] = [mm_to_mil(pts[0][0]), mm_to_mil(pts[0][1]), "L"]
+        for x, y in pts[1:]:
+            arr.extend([mm_to_mil(x), mm_to_mil(y)])
+        arr.extend([mm_to_mil(pts[0][0]), mm_to_mil(pts[0][1])])
+        return {
+            "name": self.name,
+            "layerId": self.layer_id,
+            "ruleTypes": self.rule_types,
+            "polygonMil": arr,
+        }
+
+
+@dataclass
+class ViaSpec:
+    net: str
+    x_mm: float
+    y_mm: float
+    drill_mm: float
+    diameter_mm: float
+    via_type: int  # 0=VIA, 2=SUTURE
+    role: str  # "DECOUPLING_GND" | "CRYSTAL_FENCE" | "THERMAL_GND" | "BOARD_STITCH"
+    stub_from_mm: tuple[float, float] | None = None
+    stub_layer_id: int | None = None
+
+    def to_eda_mil(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "net": self.net,
+            "xMil": round(mm_to_mil(self.x_mm), 3),
+            "yMil": round(mm_to_mil(self.y_mm), 3),
+            "drillMil": round(mm_to_mil(self.drill_mm), 3),
+            "diameterMil": round(mm_to_mil(self.diameter_mm), 3),
+            "viaType": self.via_type,
+            "role": self.role,
+        }
+        if self.stub_from_mm is not None and self.stub_layer_id is not None:
+            d["stubFromXMil"] = round(mm_to_mil(self.stub_from_mm[0]), 3)
+            d["stubFromYMil"] = round(mm_to_mil(self.stub_from_mm[1]), 3)
+            d["stubLayerId"] = self.stub_layer_id
+        return d
+
+
+@dataclass
+class LocalPourSpec:
+    name: str
+    net: str
+    layer_id: int
+    priority: int  # smaller number = higher priority in JLCEDA Pro!
+    polygon_mm: list[tuple[float, float]]
+    pad_connection_mode: str
+
+    def to_eda_mil(self) -> dict[str, Any]:
+        pts = self.polygon_mm
+        arr: list[Any] = [mm_to_mil(pts[0][0]), mm_to_mil(pts[0][1]), "L"]
+        for x, y in pts[1:]:
+            arr.extend([mm_to_mil(x), mm_to_mil(y)])
+        arr.extend([mm_to_mil(pts[0][0]), mm_to_mil(pts[0][1])])
+        return {
+            "name": self.name,
+            "net": self.net,
+            "layerId": self.layer_id,
+            "priority": self.priority,
+            "polygonMil": arr,
+            "padConnectionMode": self.pad_connection_mode,
+        }
+
+
+@dataclass
+class V2GeometryBundle:
+    crystal_keepouts: list[KeepoutZoneSpec] = field(default_factory=list)
+    stage1_vias: list[ViaSpec] = field(default_factory=list)  # Decoupling GND + Thermal + Crystal GND return
+    crystal_gnd_bridges: list[dict[str, Any]] = field(default_factory=list)  # Short TOP bridge linking 4-pad crystal GND pins
+    crystal_fence_vias: list[ViaSpec] = field(default_factory=list)  # Crystal perimeter GND Via Fence (placed post-route)
+    local_power_pours: list[LocalPourSpec] = field(default_factory=list)
+    stitching_via_candidates: list[ViaSpec] = field(default_factory=list)
+
+
+def _poly_to_coords(poly: Polygon) -> list[tuple[float, float]]:
+    coords = list(poly.exterior.coords)[:-1]
+    return [(round(float(x), 4), round(float(y), 4)) for x, y in coords]
+
+
+def _build_pad_obstacles(
+    context: BoardContext,
+    legalized: LegalizedLayout,
+    clearance_mm: float,
+) -> list[tuple[str, str | None, Polygon]]:
+    """Return (designator, net, buffered_pad_polygon) for EVERY pad on the board (forbids via-in-pad)."""
+    comp_map = {c.designator: c for c in context.components}
+    obs: list[tuple[str, str | None, Polygon]] = []
+    for des, placed in legalized.placements.items():
+        comp = comp_map.get(des)
+        if not comp:
+            continue
+        for pin in comp.pins:
+            pt = placed.pin_world_coords.get(pin.pad_number)
+            if not pt:
+                continue
+            pw = pin.pad_width_mm or 0.8
+            ph = pin.pad_height_mm or 0.8
+            rad = max(pw, ph) * 0.5 + clearance_mm
+            obs.append((des, pin.net, Point(pt[0], pt[1]).buffer(rad)))
+    return obs
+
+
+def _is_via_clear(
+    x: float,
+    y: float,
+    via_r: float,
+    safe_board: Polygon,
+    hole_obs: list[Polygon],
+    pad_obs: list[tuple[str, str | None, Polygon]],
+    placed_vias: list[ViaSpec],
+    extra_blockers: list[Polygon],
+    min_via_spacing: float,
+    *,
+    allow_near_same_net_pad_mm: float = 0.0,
+    via_net: str = "GND",
+) -> bool:
+    pt = Point(x, y)
+    via_disk = pt.buffer(via_r)
+    if not safe_board.covers(via_disk):
+        return False
+    for h in hole_obs:
+        if via_disk.intersects(h):
+            return False
+    for blk in extra_blockers:
+        if via_disk.intersects(blk):
+            return False
+    for _, pnet, ppoly in pad_obs:
+        if via_disk.intersects(ppoly):
+            # Strictly forbid via-in-pad even on same net!
+            return False
+    for pv in placed_vias:
+        if math.hypot(pv.x_mm - x, pv.y_mm - y) < min_via_spacing:
+            return False
+    return True
+
+
+def build_v2_geometry_bundle(
+    context: BoardContext,
+    legalized: LegalizedLayout,
+    plan: LayoutPlan,
+    power_plans: list[PowerNetPlan],
+    profile: EngineeringProfile,
+) -> V2GeometryBundle:
+    """Deterministically build crystal keepouts, via fences, decoupling/thermal vias, power pours, and stitching vias."""
+    bundle = V2GeometryBundle()
+    comp_map = {c.designator: c for c in context.components}
+    board_poly = Polygon(context.board.outline_polygon_mm)
+    if not board_poly.is_valid:
+        board_poly = board_poly.buffer(0)
+
+    clr = max(context.design_rules.min_clearance_mm, 0.20)
+    via_d = max(profile.routing_and_vias.via_diameter_mm, context.design_rules.min_via_diameter_mm)
+    via_h = max(profile.routing_and_vias.via_drill_mm, context.design_rules.min_via_drill_mm)
+    via_r = via_d * 0.5
+    safe_via_board = board_poly.buffer(-(via_r + 0.65))
+    safe_pour_board = board_poly.buffer(-profile.mechanical.pour_board_inset_mm)
+
+    hole_obs = [
+        Point(h.x_mm, h.y_mm).buffer(max(h.keepout_radius_mm, h.drill_diameter_mm * 0.5 * profile.mechanical.screw_head_diameter_scale))
+        for h in context.board.mounting_holes
+    ]
+    # Strict via-to-pad clearance (zero via-in-SMD-pad!)
+    pad_obs = _build_pad_obstacles(context, legalized, clearance_mm=clr + 0.14)
+    min_via_spacing = via_d + 0.55
+
+    # Track crystal keepout polygons so board stitching vias don't enter crystal no-pour interior
+    crystal_no_pour_polys: list[Polygon] = []
+
+    # ---------------- 1. Crystal Protection (NO_POURS on TOP + NO_WIRES on Ref Layer + GND Via Fence) ----------------
+    if profile.routing_and_vias.enable_crystal_protection:
+        # Discover crystal groups from plan directives or auto-detect CRYSTAL components
+        xtal_directives = list(plan.crystal_protections)
+        covered_xtals = {d.crystal_designator for d in xtal_directives}
+        for c in context.components:
+            if c.category_hint == "CRYSTAL" and c.designator not in covered_xtals and c.designator in legalized.placements:
+                # Find paired load caps from proximity_groups or nets
+                xtal_nets = {p.net for p in c.pins if p.net and p.net.upper() != "GND"}
+                load_caps = [
+                    oc.designator
+                    for oc in context.components
+                    if oc.designator.startswith("C")
+                    and oc.designator in legalized.placements
+                    and any(p.net in xtal_nets for p in oc.pins)
+                ]
+                from src.schemas.layout_plan import CrystalProtectionDirective
+
+                xtal_directives.append(
+                    CrystalProtectionDirective(
+                        crystal_designator=c.designator,
+                        load_cap_designators=load_caps,
+                    )
+                )
+
+        ref_layer_id = 15 if context.stackup.copper_layer_count >= 4 else 2  # INNER_1 on 4L, BOTTOM on 2L
+
+        for xd in xtal_directives:
+            xp = legalized.placements.get(xd.crystal_designator)
+            if not xp:
+                continue
+            xtal_layer_id = 1 if xp.layer == "TOP" else 2
+            margin = profile.routing_and_vias.crystal_no_pour_margin_mm
+
+            # TOP/component-layer NO_POURS keepout strictly around crystal body (does NOT block OSC_IN/OUT tracks!)
+            if xd.no_pour_top:
+                np_poly = xp.body_polygon.buffer(margin, join_style="mitre")
+                np_poly = np_poly.intersection(safe_pour_board)
+                if not np_poly.is_empty and isinstance(np_poly, Polygon):
+                    crystal_no_pour_polys.append(np_poly)
+                    bundle.crystal_keepouts.append(
+                        KeepoutZoneSpec(
+                            name=f"_ZP_XTAL_NOPOUR_{xd.crystal_designator}",
+                            layer_id=xtal_layer_id,
+                            rule_types=[7],  # EPCB_PrimitiveRegionRuleType.NO_POURS
+                            polygon_mm=_poly_to_coords(np_poly),
+                        )
+                    )
+
+            # Reference layer NO_WIRES shadow strictly under crystal body (keeps ground plane underneath solid
+            # without blocking neighboring MCU signal pins!)
+            if xd.no_wires_underneath:
+                nw_poly = xp.body_polygon.buffer(0.25, join_style="mitre").intersection(safe_pour_board)
+                if not nw_poly.is_empty and isinstance(nw_poly, Polygon):
+                    bundle.crystal_keepouts.append(
+                        KeepoutZoneSpec(
+                            name=f"_ZP_XTAL_NOWIRES_REF_{xd.crystal_designator}",
+                            layer_id=ref_layer_id,
+                            rule_types=[5],  # EPCB_PrimitiveRegionRuleType.NO_WIRES
+                            polygon_mm=_poly_to_coords(nw_poly),
+                        )
+                    )
+
+            # For 4-pad crystals with 2 diagonal GND case pins, add a short TOP bridge across the empty crystal center
+            xc = comp_map.get(xd.crystal_designator)
+            if xc:
+                xc_gnd_pts = [
+                    xp.pin_world_coords[p.pad_number]
+                    for p in xc.pins
+                    if p.net and p.net.upper() == "GND" and p.pad_number in xp.pin_world_coords
+                ]
+                if len(xc_gnd_pts) == 2:
+                    bundle.crystal_gnd_bridges.append(
+                        {
+                            "net": "GND",
+                            "layerId": xtal_layer_id,
+                            "x1Mil": round(mm_to_mil(xc_gnd_pts[0][0]), 3),
+                            "y1Mil": round(mm_to_mil(xc_gnd_pts[0][1]), 3),
+                            "x2Mil": round(mm_to_mil(xc_gnd_pts[1][0]), 3),
+                            "y2Mil": round(mm_to_mil(xc_gnd_pts[1][1]), 3),
+                            "widthMil": 10.0,
+                        }
+                    )
+
+            # Direct close GND return vias + stubs for crystal GND case pins (inside NO_POURS!) and load-cap GND pins
+            xtal_gnd_owners = [xd.crystal_designator] + list(xd.load_cap_designators)
+            for owner_des in xtal_gnd_owners:
+                opl = legalized.placements.get(owner_des)
+                oc = comp_map.get(owner_des)
+                if not opl or not oc:
+                    continue
+                for gpin in [p for p in oc.pins if p.net and p.net.upper() == "GND"]:
+                    gpt = opl.pin_world_coords.get(gpin.pad_number)
+                    if not gpt:
+                        continue
+                    out_ang = math.atan2(gpt[1] - xp.y_mm, gpt[0] - xp.x_mm)
+                    placed_gnd_via = False
+                    for r_off in (1.05, 1.30, 1.60, 1.95):
+                        for k in range(16):
+                            step = ((k + 1) // 2) * (1 if k % 2 == 1 else -1) if k > 0 else 0
+                            ang = out_ang + step * (math.pi / 8.0)
+                            vx = gpt[0] + r_off * math.cos(ang)
+                            vy = gpt[1] + r_off * math.sin(ang)
+                            if _is_via_clear(
+                                vx,
+                                vy,
+                                via_r,
+                                safe_via_board,
+                                hole_obs,
+                                pad_obs,
+                                bundle.stage1_vias + bundle.crystal_fence_vias,
+                                crystal_no_pour_polys,
+                                min_via_spacing,
+                            ):
+                                bundle.stage1_vias.append(
+                                    ViaSpec(
+                                        net="GND",
+                                        x_mm=round(vx, 4),
+                                        y_mm=round(vy, 4),
+                                        drill_mm=via_h,
+                                        diameter_mm=via_d,
+                                        via_type=0,  # VIA
+                                        role="CRYSTAL_GND_RETURN",
+                                        stub_from_mm=(round(gpt[0], 4), round(gpt[1], 4)),
+                                        stub_layer_id=1 if opl.layer == "TOP" else 2,
+                                    )
+                                )
+                                placed_gnd_via = True
+                                break
+                        if placed_gnd_via:
+                            break
+
+            # Perimeter GND Via Fence around crystal + load caps (placed cleanly right after routing so it never deadlocks Stage 2!)
+            cluster_polys = [xp.body_polygon]
+            for lc in xd.load_cap_designators:
+                if lc in legalized.placements:
+                    cluster_polys.append(legalized.placements[lc].body_polygon)
+            cluster_hull = MultiPoint([pt for p in cluster_polys for pt in p.exterior.coords]).convex_hull
+            if xd.via_fence_enabled and isinstance(cluster_hull, Polygon):
+                fence_ring = cluster_hull.buffer(margin + via_r + 0.55, join_style="mitre").exterior
+                perim = fence_ring.length
+                spacing = max(1.6, profile.routing_and_vias.crystal_via_fence_spacing_mm)
+                n_pts = max(6, min(14, int(round(perim / spacing))))
+                for idx in range(n_pts):
+                    pt = fence_ring.interpolate((idx / n_pts) * perim)
+                    if _is_via_clear(
+                        pt.x,
+                        pt.y,
+                        via_r,
+                        safe_via_board,
+                        hole_obs,
+                        pad_obs,
+                        bundle.stage1_vias + bundle.crystal_fence_vias,
+                        crystal_no_pour_polys,
+                        min_via_spacing,
+                    ):
+                        bundle.crystal_fence_vias.append(
+                            ViaSpec(
+                                net="GND",
+                                x_mm=round(pt.x, 4),
+                                y_mm=round(pt.y, 4),
+                                drill_mm=via_h,
+                                diameter_mm=via_d,
+                                via_type=2,  # SUTURE
+                                role="CRYSTAL_FENCE",
+                            )
+                        )
+
+    # ---------------- 2. Decoupling Close GND Return Vias & Power-IC Thermal Vias ----------------
+    if profile.routing_and_vias.enable_decoupling_gnd_vias:
+        for dp in plan.decoupling_pairings:
+            cap_p = legalized.placements.get(dp.capacitor_designator)
+            cap_c = comp_map.get(dp.capacitor_designator)
+            ic_p = legalized.placements.get(dp.target_ic_designator)
+            if not cap_p or not cap_c:
+                continue
+            gnd_pins = [p for p in cap_c.pins if p.net and p.net.upper() == "GND"]
+            if not gnd_pins:
+                continue
+            gnd_pt = cap_p.pin_world_coords.get(gnd_pins[0].pad_number)
+            if not gnd_pt:
+                continue
+
+            # Prefer placing GND return via slightly AWAY from the IC body so power trace faces IC cleanly
+            out_dx = (gnd_pt[0] - ic_p.x_mm) if ic_p else 0.0
+            out_dy = (gnd_pt[1] - ic_p.y_mm) if ic_p else 1.0
+            base_ang = math.atan2(out_dy, out_dx)
+
+            best_via: tuple[float, float] | None = None
+            max_dist = profile.routing_and_vias.decoupling_gnd_via_max_dist_mm
+            for r_off in (0.95, 1.15, 1.35):
+                if r_off > max_dist + 0.05:
+                    continue
+                for k in range(16):
+                    # Sweep outward angles first (0, +22.5, -22.5, +45, -45, ...)
+                    step = ((k + 1) // 2) * (1 if k % 2 == 1 else -1) if k > 0 else 0
+                    ang = base_ang + step * (math.pi / 8.0)
+                    vx = gnd_pt[0] + r_off * math.cos(ang)
+                    vy = gnd_pt[1] + r_off * math.sin(ang)
+                    if _is_via_clear(
+                        vx,
+                        vy,
+                        via_r,
+                        safe_via_board,
+                        hole_obs,
+                        pad_obs,
+                        bundle.stage1_vias,
+                        crystal_no_pour_polys,
+                        min_via_spacing,
+                    ):
+                        best_via = (vx, vy)
+                        break
+                if best_via is not None:
+                    break
+            if best_via is not None:
+                bundle.stage1_vias.append(
+                    ViaSpec(
+                        net="GND",
+                        x_mm=round(best_via[0], 4),
+                        y_mm=round(best_via[1], 4),
+                        drill_mm=via_h,
+                        diameter_mm=via_d,
+                        via_type=0,  # VIA
+                        role="DECOUPLING_GND",
+                        stub_from_mm=(round(gnd_pt[0], 4), round(gnd_pt[1], 4)),
+                        stub_layer_id=1 if cap_p.layer == "TOP" else 2,
+                    )
+                )
+
+    if profile.routing_and_vias.enable_thermal_vias:
+        for c in context.components:
+            if c.category_hint != "POWER_IC" or c.designator not in legalized.placements:
+                continue
+            pp = legalized.placements[c.designator]
+            # Place up to 2 GND return/thermal vias near POWER_IC's GND pad(s)
+            gnd_pins = [p for p in c.pins if p.net and p.net.upper() == "GND"]
+            placed_for_ic = 0
+            for gp in gnd_pins:
+                gpt = pp.pin_world_coords.get(gp.pad_number)
+                if not gpt:
+                    continue
+                for r_off in (1.15, 1.45):
+                    for k in range(12):
+                        ang = k * (math.pi / 6.0)
+                        vx = gpt[0] + r_off * math.cos(ang)
+                        vy = gpt[1] + r_off * math.sin(ang)
+                        if _is_via_clear(
+                            vx,
+                            vy,
+                            via_r,
+                            safe_via_board,
+                            hole_obs,
+                            pad_obs,
+                            bundle.stage1_vias,
+                            crystal_no_pour_polys,
+                            min_via_spacing,
+                        ):
+                            bundle.stage1_vias.append(
+                                ViaSpec(
+                                    net="GND",
+                                    x_mm=round(vx, 4),
+                                    y_mm=round(vy, 4),
+                                    drill_mm=via_h,
+                                    diameter_mm=via_d,
+                                    via_type=0,  # VIA (stackup-safe for ULTRA_FAST keepExisting)
+                                    role="THERMAL_GND",
+                                    stub_from_mm=(round(gpt[0], 4), round(gpt[1], 4)),
+                                    stub_layer_id=1 if pp.layer == "TOP" else 2,
+                                )
+                            )
+                            placed_for_ic += 1
+                            break
+                    if placed_for_ic >= 2:
+                        break
+
+    # ---------------- 2.5 Under-MCU Interior GND Stitching Vias (grounds 4-sided QFP/QFN interior TOP GND island!) ----------------
+    for c in context.components:
+        if c.designator not in legalized.placements:
+            continue
+        if c.mount_type != "SMD" or len(c.pins) < 24:
+            continue
+        mp = legalized.placements[c.designator]
+        # Sample IC center + small symmetric offsets (strictly clear of all perimeter pads -> zero via-in-pad!)
+        for dx, dy in ((0.0, 0.0), (-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2)):
+            vx, vy = mp.x_mm + dx, mp.y_mm + dy
+            if _is_via_clear(
+                vx,
+                vy,
+                via_r,
+                safe_via_board,
+                hole_obs,
+                pad_obs,
+                bundle.stage1_vias + bundle.crystal_fence_vias,
+                crystal_no_pour_polys,
+                min_via_spacing,
+            ):
+                bundle.stage1_vias.append(
+                    ViaSpec(
+                        net="GND",
+                        x_mm=round(vx, 4),
+                        y_mm=round(vy, 4),
+                        drill_mm=via_h,
+                        diameter_mm=via_d,
+                        via_type=2,  # SUTURE
+                        role="MCU_CENTER_GND",
+                    )
+                )
+
+    # ---------------- 3. High-Priority Local Power Copper Pours (e.g. Type-C -> Fuse -> C1 -> LDO) ----------------
+    # Build connector shell exclusion zones so local power pours never brush MIXED connector NPTH alignment slots
+    mixed_shell_exclusions: list[Polygon] = []
+    for des, placed in legalized.placements.items():
+        comp = comp_map.get(des)
+        if not comp or comp.category_hint != "INTERFACE_CONN" or comp.mount_type != "MIXED":
+            continue
+        smd_pts = [placed.pin_world_coords[p.pad_number] for p in comp.pins if not p.is_through_hole and p.pad_number in placed.pin_world_coords]
+        tht_pts = [placed.pin_world_coords[p.pad_number] for p in comp.pins if p.is_through_hole and p.pad_number in placed.pin_world_coords]
+        if smd_pts and tht_pts:
+            # Exclude the entire shell + NPTH alignment hole box right up to 0.15 mm shy of the SMD pin row!
+            smd_xs = [pt[0] for pt in smd_pts]
+            smd_ys = [pt[1] for pt in smd_pts]
+            tht_xs = [pt[0] for pt in tht_pts]
+            tht_ys = [pt[1] for pt in tht_pts]
+            smd_cx, smd_cy = sum(smd_xs) / len(smd_xs), sum(smd_ys) / len(smd_ys)
+            tht_cx, tht_cy = sum(tht_xs) / len(tht_xs), sum(tht_ys) / len(tht_ys)
+            from shapely.geometry import box as shapely_box
+            if abs(smd_cx - tht_cx) >= abs(smd_cy - tht_cy):
+                y_lo, y_hi = min(min(smd_ys), min(tht_ys)) - 2.5, max(max(smd_ys), max(tht_ys)) + 2.5
+                if smd_cx > tht_cx:
+                    mixed_shell_exclusions.append(shapely_box(min(tht_xs) - 3.0, y_lo, min(smd_xs) - 0.15, y_hi))
+                else:
+                    mixed_shell_exclusions.append(shapely_box(max(smd_xs) + 0.15, y_lo, max(tht_xs) + 3.0, y_hi))
+            else:
+                x_lo, x_hi = min(min(smd_xs), min(tht_xs)) - 2.5, max(max(smd_xs), max(tht_xs)) + 2.5
+                if smd_cy > tht_cy:
+                    mixed_shell_exclusions.append(shapely_box(x_lo, min(tht_ys) - 3.0, x_hi, min(smd_ys) - 0.15))
+                else:
+                    mixed_shell_exclusions.append(shapely_box(x_lo, max(smd_ys) + 0.15, x_hi, max(tht_ys) + 3.0))
+
+    next_priority = 1
+    for pspec in power_plans:
+        if pspec.delivery_mode == "LOCAL_COPPER_POUR":
+            pts: list[tuple[float, float]] = []
+            for des in pspec.pour_anchor_designators:
+                pl = legalized.placements.get(des)
+                comp = comp_map.get(des)
+                if not pl or not comp:
+                    continue
+                for pin in comp.pins:
+                    if pin.net == pspec.net_name and pin.pad_number in pl.pin_world_coords:
+                        pts.append(pl.pin_world_coords[pin.pad_number])
+            if len(pts) < 2:
+                continue
+            hull = MultiPoint(pts).convex_hull
+            pour_poly = hull.buffer(0.95, join_style="mitre").intersection(safe_pour_board)
+            for h in hole_obs + mixed_shell_exclusions:
+                pour_poly = pour_poly.difference(h)
+            if isinstance(pour_poly, Polygon) and not pour_poly.is_empty and pour_poly.area >= 3.5:
+                bundle.local_power_pours.append(
+                    LocalPourSpec(
+                        name=f"_ZP_PWR_{pspec.net_name}",
+                        net=pspec.net_name,
+                        layer_id=1,
+                        priority=next_priority,
+                        polygon_mm=_poly_to_coords(pour_poly),
+                        pad_connection_mode=pspec.pad_connection_mode,
+                    )
+                )
+                next_priority += 1
+        elif pspec.delivery_mode == "INNER_PLANE" and context.stackup.copper_layer_count >= 4:
+            # 4L+ board: dedicate INNER_2 (layer 16) to power plane with 20H extra pullback!
+            inset_20h = profile.mechanical.pour_board_inset_mm + profile.mechanical.inner_power_20h_extra_inset_mm
+            inner_poly = board_poly.buffer(-inset_20h)
+            if isinstance(inner_poly, Polygon) and not inner_poly.is_empty:
+                bundle.local_power_pours.append(
+                    LocalPourSpec(
+                        name=f"_ZP_INNER_PWR_{pspec.net_name}",
+                        net=pspec.net_name,
+                        layer_id=16,  # INNER_2
+                        priority=next_priority,
+                        polygon_mm=_poly_to_coords(inner_poly),
+                        pad_connection_mode=pspec.pad_connection_mode,
+                    )
+                )
+                next_priority += 1
+
+    # ---------------- 4. Board Perimeter & Open-Area SUTURE Stitching Via Candidates ----------------
+    if profile.routing_and_vias.enable_board_stitching_vias:
+        comp_body_blockers = [pl.body_polygon.buffer(0.6) for pl in legalized.placements.values()]
+        all_blockers = crystal_no_pour_polys + comp_body_blockers
+        pitch = max(3.5, profile.routing_and_vias.stitching_via_pitch_mm)
+        perim_inset = board_poly.buffer(-1.8)
+        placed_all = list(bundle.stage1_vias) + list(bundle.crystal_fence_vias)
+
+        # Perimeter stitching ring
+        if isinstance(perim_inset, Polygon) and not perim_inset.is_empty:
+            ring = perim_inset.exterior
+            n_ring = max(8, int(round(ring.length / pitch)))
+            for i in range(n_ring):
+                pt = ring.interpolate((i / n_ring) * ring.length)
+                if _is_via_clear(
+                    pt.x,
+                    pt.y,
+                    via_r,
+                    safe_via_board,
+                    hole_obs,
+                    pad_obs,
+                    placed_all,
+                    all_blockers,
+                    max(min_via_spacing, pitch * 0.65),
+                ):
+                    vs = ViaSpec(
+                        net="GND",
+                        x_mm=round(pt.x, 4),
+                        y_mm=round(pt.y, 4),
+                        drill_mm=via_h,
+                        diameter_mm=via_d,
+                        via_type=2,  # SUTURE
+                        role="BOARD_STITCH",
+                    )
+                    bundle.stitching_via_candidates.append(vs)
+                    placed_all.append(vs)
+
+        # Interior sparse open-copper grid
+        bx = context.board.bbox_mm
+        gx = bx.min_x + pitch
+        while gx < bx.max_x - 2.5:
+            gy = bx.min_y + pitch
+            while gy < bx.max_y - 2.5:
+                if _is_via_clear(
+                    gx,
+                    gy,
+                    via_r,
+                    safe_via_board,
+                    hole_obs,
+                    pad_obs,
+                    placed_all,
+                    all_blockers,
+                    max(min_via_spacing, pitch * 0.65),
+                ):
+                    vs = ViaSpec(
+                        net="GND",
+                        x_mm=round(gx, 4),
+                        y_mm=round(gy, 4),
+                        drill_mm=via_h,
+                        diameter_mm=via_d,
+                        via_type=2,  # SUTURE
+                        role="BOARD_STITCH",
+                    )
+                    bundle.stitching_via_candidates.append(vs)
+                    placed_all.append(vs)
+                gy += pitch
+            gx += pitch
+
+    return bundle

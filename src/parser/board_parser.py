@@ -261,6 +261,8 @@ def _classify_net(net_name: str, diff_net_set: set[str]) -> str:
         upper,
     ) or upper in {"PWR", "POWER"}:
         return "POWER"
+    if re.search(r"(SWCLK|SWDIO|JTAG|TCK|TMS|TDI|TDO)", upper):
+        return "SIGNAL"
     if re.search(r"(CLK|XTAL|OSC|HSE|LSE|MCLK|SCLK|SCK)", upper):
         return "CLOCK"
     if re.search(r"(ADC|AIN|VREF|ANALOG|MIC|DAC)", upper):
@@ -301,7 +303,12 @@ def _classify_component(
         if has_power and has_gnd:
             return ("DECOUPLING_CAP", False)
         return ("PASSIVE", False)
-    if des.startswith(("R", "RN", "FB", "F")):
+    if des.startswith(("F", "PTC", "TVS", "ESD")) or any(
+        k in text for k in ("FUSE", "PTC", "PPTC", "TVS", "ESD", "USBLC", "SRV05", "SMBJ", "SMAJ", "POLY")
+    ):
+        if not des.startswith("FB"):
+            return ("PROTECTION", False)
+    if des.startswith(("R", "RN", "FB")):
         return ("PASSIVE", False)
     if des.startswith("U"):
         if any(
@@ -483,6 +490,7 @@ def normalize_raw_board(
                 tht_count += 1
             else:
                 smd_count += 1
+            pw_mm, ph_mm = _extract_pad_extent_mm(rp.get("pad"))
             pins.append(
                 PinInfo(
                     pad_number=str(rp.get("padNumber", "")),
@@ -492,9 +500,26 @@ def normalize_raw_board(
                     rel_y_mm=round(py_mm - cy_mm, 4),
                     abs_x_mm=px_mm,
                     abs_y_mm=py_mm,
+                    pad_width_mm=round(pw_mm, 4) if pw_mm > 0 else None,
+                    pad_height_mm=round(ph_mm, 4) if ph_mm > 0 else None,
                     is_through_hole=is_tht,
                 )
             )
+
+        # Compute minimum center-to-center pitch to nearest different-net pin on the same component
+        if len(pins) >= 2:
+            for idx_a, pa in enumerate(pins):
+                min_d: float | None = None
+                for idx_b, pb in enumerate(pins):
+                    if idx_a == idx_b:
+                        continue
+                    if pa.net and pb.net and pa.net == pb.net:
+                        continue
+                    d = math.hypot(pa.rel_x_mm - pb.rel_x_mm, pa.rel_y_mm - pb.rel_y_mm)
+                    if d > 0.05 and (min_d is None or d < min_d):
+                        min_d = d
+                if min_d is not None:
+                    pa.min_adj_pitch_mm = round(min_d, 4)
 
         if tht_count > 0 and smd_count > 0:
             mount_type = "MIXED"

@@ -30,6 +30,7 @@ from src.engine import LayoutEngineExecutor
 from src.evaluator import FreshSessionEvaluator, render_eval_markdown
 from src.knowledge import KnowledgeRetriever
 from src.planner import LayoutPlanner, build_rule_based_baseline_plan
+from src.schemas.engineering_profile import load_engineering_profile
 from src.schemas.eval_report import EvalReport, ProviderName, RunTelemetry
 
 BENCHMARK_CSV_HEADERS = [
@@ -94,6 +95,7 @@ def run_closed_loop(
     router_preference: Literal["builtin", "freerouting", "none"] = "builtin",
     route_timeout_sec: int = 90,
     plan_only: bool = False,
+    profile_path: str | Path | None = None,
     out_dir: str | Path | None = None,
     benchmark_csv: str | Path = REPO_ROOT / "runs" / "benchmark_summary.csv",
     headless: bool = True,
@@ -140,8 +142,9 @@ def run_closed_loop(
         f"L3_FALLBACK={cs.by_source_level.L3_FALLBACK}, human_review={cs.needs_human_review_count})."
     )
 
+    profile = load_engineering_profile(profile_path)
     planner = LayoutPlanner.from_model_preset(model_preset) if planner_mode == "llm" else None
-    engine = LayoutEngineExecutor(cli=cli)
+    engine = LayoutEngineExecutor(cli=cli, profile=profile)
     evaluator = FreshSessionEvaluator(cli=cli)
 
     prev_report: EvalReport | None = None
@@ -230,11 +233,32 @@ def run_closed_loop(
         )
         cum_engine_latency = round(cum_engine_latency + exec_res.engine_latency_sec, 3)
         diag = exec_res.legalized.diagnostics
+        import json as _json
+        if exec_res.v2_stats:
+            (iter_dir / "v2_engineering_trace.json").write_text(
+                _json.dumps(exec_res.v2_stats, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
         console.print(
             f"      Applied {exec_res.modified_count} comps (overlaps={diag.overlap_count}, "
             f"out_of_board={diag.out_of_board_count}, holes={diag.hole_violation_count}) | "
             f"router={exec_res.router_backend} ({exec_res.routing_state}) in {exec_res.engine_latency_sec}s"
         )
+        if exec_res.power_plans:
+            for pp in exec_res.power_plans:
+                console.print(
+                    f"      [green]PowerCalc {pp.net_name}[/green]: {pp.expected_current_a:.2f}A -> "
+                    f"W_ipc={pp.ipc_min_width_mm:.2f}mm, ladder={pp.widths_mil}mil, neck={pp.neck_mil}mil, "
+                    f"carrier={pp.delivery_mode}, pad={pp.pad_connection_mode}"
+                )
+        vstats = exec_res.v2_stats.get("viaStats") or {}
+        if vstats:
+            console.print(
+                f"      [green]V2 Vias & Keepouts[/green]: stage1_vias={vstats.get('stage1', {}).get('byRole', {})}, "
+                f"stitch_vias={vstats.get('stitch', {}).get('placedCount', 0)}, "
+                f"xtal_keepouts={exec_res.v2_stats.get('crystalKeepoutCount', 0)}, "
+                f"pwr_pours={exec_res.v2_stats.get('localPowerPours', [])}"
+            )
         for w in exec_res.warnings:
             console.print(f"      [yellow]Engine WARN:[/yellow] {w}")
 
@@ -358,6 +382,7 @@ def main() -> None:
     parser.add_argument("--router", choices=["builtin", "freerouting", "none"], default="builtin")
     parser.add_argument("--route-timeout", type=int, default=90, help="Autorouting timeout per iteration (sec)")
     parser.add_argument("--plan-only", action="store_true", help="Human-in-the-loop mode: stop after producing layout_plan.json")
+    parser.add_argument("--profile", default=None, help="Path to user engineering_profile.yaml (copper oz, temp rise, pad connection, routing order)")
     parser.add_argument("--out-dir", default=None, help="Optional output run directory")
     parser.add_argument("--benchmark-csv", default=str(REPO_ROOT / "runs" / "benchmark_summary.csv"))
     parser.add_argument("--visible", action="store_true", help="Show EDA desktop window instead of headless mode")
@@ -374,6 +399,7 @@ def main() -> None:
         router_preference=args.router,
         route_timeout_sec=args.route_timeout,
         plan_only=args.plan_only,
+        profile_path=args.profile,
         out_dir=args.out_dir,
         benchmark_csv=args.benchmark_csv,
         headless=not args.visible,

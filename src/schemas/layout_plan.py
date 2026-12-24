@@ -152,6 +152,50 @@ class ConstraintResponse(BaseModel):
     action_taken: str = Field(min_length=1)
 
 
+class OrderedChain(BaseModel):
+    """High-level series flow chain (e.g. Type-C -> TVS -> Fuse -> Bulk Cap -> LDO), zero coordinates."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chain_id: str = Field(min_length=1)
+    kind: Literal["POWER_ENTRY", "HIGH_SPEED", "ANALOG_CHAIN", "SIGNAL_CHAIN"] = "POWER_ENTRY"
+    designators: list[str] = Field(min_length=2)
+    rationale: str = ""
+
+
+class PowerDeliveryDirective(BaseModel):
+    """High-level electrical current & carrier intent for a power net (exact widths computed deterministically)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    net_name: str = Field(min_length=1)
+    expected_current_a: float = Field(gt=0.0, le=50.0)
+    preferred_carrier: Literal[
+        "AUTO",
+        "LOCAL_COPPER_POUR",
+        "TRUNK_WITH_NECKDOWN",
+        "INNER_PLANE",
+    ] = "AUTO"
+    pour_anchor_designators: list[str] = Field(
+        default_factory=list,
+        description="需要用局部高优先级电源铜皮直连的入口/功率链器件位号（如 J1, F1, C1, U1）",
+    )
+    rationale: str = ""
+
+
+class CrystalProtectionDirective(BaseModel):
+    """High-level crystal keepout & via-fence intent (exact polygons computed deterministically)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    crystal_designator: str = Field(min_length=1)
+    load_cap_designators: list[str] = Field(default_factory=list)
+    mcu_designator: str | None = None
+    no_pour_top: bool = True
+    no_wires_underneath: bool = True
+    via_fence_enabled: bool = True
+
+
 class LayoutPlan(BaseModel):
     """High-level structured layout plan produced by Module 3 LLM Planner."""
 
@@ -166,5 +210,9 @@ class LayoutPlan(BaseModel):
     edge_locks: list[EdgeLock] = Field(default_factory=list)
     decoupling_pairings: list[DecouplingPairing] = Field(default_factory=list)
     proximity_groups: list[ProximityGroup] = Field(default_factory=list)
+    ordered_chains: list[OrderedChain] = Field(default_factory=list)
+    power_delivery_plan: list[PowerDeliveryDirective] = Field(default_factory=list)
+    crystal_protections: list[CrystalProtectionDirective] = Field(default_factory=list)
+    power_routing_order: Literal["AFTER_SIGNALS", "JOINT_WITH_CLASS_RULES"] = "AFTER_SIGNALS"
     routing_priorities: list[RoutingPriority] = Field(default_factory=list)
     constraint_responses: list[ConstraintResponse] = Field(default_factory=list)

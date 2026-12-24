@@ -13,6 +13,7 @@ from typing import Any
 from shapely.geometry import Point, Polygon, box
 
 from src.schemas.board_context import BoardContext, ComponentInfo
+from src.schemas.engineering_profile import EngineeringProfile
 from src.schemas.layout_plan import BoardEdge, BoardRegion, BoardSide, EdgeLock, LayoutPlan
 
 REGION_ANCHORS_NORM: dict[BoardRegion, tuple[float, float]] = {
@@ -156,20 +157,35 @@ def _is_through_hole_component(comp: ComponentInfo) -> bool:
 
 
 class DeterministicLegalizer:
-    """Geometry-verified deterministic legalizer supporting 1/2-side assembly & N-layer boards."""
+    """Geometry-verified deterministic legalizer supporting 1/2-side assembly, N-layer boards,
+    screw-head keepouts, edge-connector long-axis alignment, pin-facing rotation, ordered chains,
+    and grid-snapped tidy placement."""
 
     def __init__(
         self,
         *,
-        courtyard_gap_mm: float = 0.75,
-        edge_margin_mm: float = 0.85,
-        flush_edge_inset_mm: float = 0.25,
-        hole_extra_margin_mm: float = 0.35,
+        profile: EngineeringProfile | None = None,
+        courtyard_gap_mm: float | None = None,
+        edge_margin_mm: float | None = None,
+        flush_edge_inset_mm: float | None = None,
+        hole_extra_margin_mm: float | None = None,
     ) -> None:
-        self.courtyard_gap_mm = courtyard_gap_mm
-        self.edge_margin_mm = edge_margin_mm
-        self.flush_edge_inset_mm = flush_edge_inset_mm
-        self.hole_extra_margin_mm = hole_extra_margin_mm
+        self.profile = profile or EngineeringProfile()
+        mech = self.profile.mechanical
+        self.courtyard_gap_mm = mech.courtyard_gap_mm if courtyard_gap_mm is None else courtyard_gap_mm
+        self.edge_margin_mm = mech.edge_component_margin_mm if edge_margin_mm is None else edge_margin_mm
+        self.flush_edge_inset_mm = mech.flush_edge_inset_mm if flush_edge_inset_mm is None else flush_edge_inset_mm
+        self.hole_extra_margin_mm = (
+            mech.screw_head_extra_margin_mm if hole_extra_margin_mm is None else hole_extra_margin_mm
+        )
+        self.screw_head_scale = mech.screw_head_diameter_scale
+        self.placement_grid_mm = mech.placement_grid_mm
+
+    def _snap(self, v: float) -> float:
+        g = self.placement_grid_mm
+        if g <= 0:
+            return round(v, 4)
+        return round(round(v / g) * g, 4)
 
     def legalize(self, context: BoardContext, plan: LayoutPlan) -> LegalizedLayout:
         board_poly = Polygon(context.board.outline_polygon_mm)
@@ -185,9 +201,12 @@ class DeterministicLegalizer:
         if safe_poly_edge.is_empty:
             safe_poly_edge = board_poly
 
-        # Global obstacles (mounting holes + all-layer keepouts)
+        # Global obstacles: screw-head mechanical keepouts + all-layer keepouts
         hole_obstacles: list[Polygon] = [
-            Point(h.x_mm, h.y_mm).buffer(h.keepout_radius_mm + self.hole_extra_margin_mm)
+            Point(h.x_mm, h.y_mm).buffer(
+                max(h.keepout_radius_mm, h.drill_diameter_mm * 0.5 * self.screw_head_scale)
+                + self.hole_extra_margin_mm
+            )
             for h in context.board.mounting_holes
         ]
         keepout_by_side: dict[BoardSide, list[Polygon]] = {"TOP": [], "BOTTOM": []}
@@ -208,13 +227,15 @@ class DeterministicLegalizer:
         local_fps = {d: _compute_local_footprint(c) for d, c in comp_map.items()}
         net_type_map = {n.name: n.net_type for n in context.nets}
 
-        # Map component -> zone & preferred side
+        # Map component -> zone, role & preferred side
         comp_zone_region: dict[str, BoardRegion] = {}
         comp_zone_side: dict[str, str] = {}
+        comp_zone_role: dict[str, str] = {}
         for z in plan.zones:
             for d in z.designators:
                 comp_zone_region[d] = z.board_region
                 comp_zone_side[d] = z.preferred_side
+                comp_zone_role[d] = z.role
 
         override_side: dict[str, BoardSide] = {
             ov.designator: ov.side for ov in plan.assembly_policy.side_overrides
@@ -333,38 +354,51 @@ class DeterministicLegalizer:
             step_mm: float = 0.75,
             max_radius_mm: float | None = None,
             pin_target: tuple[str, float, float] | None = None,
+            ic_center_for_polarity: tuple[float, float] | None = None,
+            extra_gap_mm: float = 0.0,
         ) -> bool:
-            """Deterministic expanding-ring search picking minimum-cost feasible pose."""
+            """Deterministic expanding-ring search picking minimum-cost, grid-snapped, pin-facing pose."""
             rots = rotations or [0.0, 90.0, 180.0, 270.0]
             max_r = max_radius_mm if max_radius_mm is not None else math.hypot(bx.width, bx.height)
+            is_thermal_sensitive = (
+                comp_map[des].category_hint == "CRYSTAL" or comp_zone_role.get(des) in {"CLOCK", "ANALOG_SENSOR"}
+            )
+            power_ic_pts = [
+                (p.x_mm, p.y_mm)
+                for od, p in placed.items()
+                if comp_map[od].category_hint == "POWER_IC"
+            ]
 
-            for gap_scale in (1.0, 0.55, 0.15):
-                gap_val = self.courtyard_gap_mm * gap_scale
+            for gap_scale in (1.0, 0.60, 0.20):
+                gap_val = (self.courtyard_gap_mm + extra_gap_mm) * gap_scale
                 for side in sides:
                     best: tuple[float, float, float, float, Polygon] | None = None
-                    # Check target point first (r = 0), then expanding rings
                     radii = [0.0]
                     r = step_mm
                     while r <= max_r:
                         radii.append(r)
                         r += step_mm
 
+                    seen_pts: set[tuple[float, float]] = set()
                     for rad in radii:
-                        if best is not None and rad > (math.hypot(best[1] - target_x, best[2] - target_y) + 2.0):
+                        if best is not None and rad > (math.hypot(best[1] - target_x, best[2] - target_y) + 2.2):
                             break
                         n_angles = 1 if rad == 0.0 else max(8, int(round(2.0 * math.pi * rad / max(step_mm, 0.5))))
                         for k in range(n_angles):
                             ang = (2.0 * math.pi * k) / n_angles
-                            cx = target_x + rad * math.cos(ang)
-                            cy = target_y + rad * math.sin(ang)
+                            cx = self._snap(target_x + rad * math.cos(ang))
+                            cy = self._snap(target_y + rad * math.sin(ang))
+                            if (cx, cy) in seen_pts:
+                                continue
+                            seen_pts.add((cx, cy))
                             if not (bx.min_x <= cx <= bx.max_x and bx.min_y <= cy <= bx.max_y):
                                 continue
                             for rot in rots:
                                 ok, poly = is_feasible(des, cx, cy, rot, side, gap_override=gap_val)
                                 if not ok:
                                     continue
-                                dist_cost = math.hypot(cx - target_x, cy - target_y) * 2.5
-                                wire_cost = score_hpwl(des, cx, cy, rot) * 0.12
+                                dist_cost = math.hypot(cx - target_x, cy - target_y) * 2.2
+                                wire_cost = score_hpwl(des, cx, cy, rot) * 0.32
                                 pin_cost = 0.0
                                 if pin_target is not None:
                                     net_name, tx, ty = pin_target
@@ -375,8 +409,28 @@ class DeterministicLegalizer:
                                         if p.net == net_name and p.pad_number in cand_pins
                                     ]
                                     if c_pins:
-                                        pin_cost = min(math.hypot(px - tx, py - ty) for px, py in c_pins) * 6.0
-                                total_cost = dist_cost + wire_cost + pin_cost
+                                        pin_cost = min(math.hypot(px - tx, py - ty) for px, py in c_pins) * 6.5
+                                    # Polarity bonus: GND pin oriented outward from IC center for clean return via!
+                                    if ic_center_for_polarity is not None and c_pins:
+                                        g_pins = [
+                                            cand_pins[p.pad_number]
+                                            for p in comp_map[des].pins
+                                            if p.net and p.net.upper() == "GND" and p.pad_number in cand_pins
+                                        ]
+                                        if g_pins:
+                                            icx, icy = ic_center_for_polarity
+                                            d_pwr = math.hypot(c_pins[0][0] - icx, c_pins[0][1] - icy)
+                                            d_gnd = math.hypot(g_pins[0][0] - icx, g_pins[0][1] - icy)
+                                            if d_gnd < d_pwr:
+                                                pin_cost += 1.6
+
+                                thermal_cost = 0.0
+                                if is_thermal_sensitive and power_ic_pts:
+                                    min_pwr_d = min(math.hypot(cx - px, cy - py) for px, py in power_ic_pts)
+                                    if min_pwr_d < 8.5:
+                                        thermal_cost = (8.5 - min_pwr_d) * 1.4
+
+                                total_cost = dist_cost + wire_cost + pin_cost + thermal_cost
                                 if best is None or total_cost < best[0]:
                                     best = (total_cost, cx, cy, rot, poly)
                         if best is not None and rad >= 1.5:
@@ -402,13 +456,17 @@ class DeterministicLegalizer:
                 fp = local_fps[des]
                 sides = preferred_sides_for(des, el.side if el.side != "AUTO" else None)
 
-                # Choose rotation so long axis runs parallel to the edge and signal pins face inward
+                # Choose rotation so long axis strictly runs parallel to the locked edge
+                # (prevents 1x4P pin headers from flipping sideways on EAST/WEST edges!)
                 raw_w = fp.max_x - fp.min_x
                 raw_h = fp.max_y - fp.min_y
+                is_elongated = max(raw_w, raw_h) / max(min(raw_w, raw_h), 0.1) >= 1.25
                 if edge in {"WEST", "EAST"}:
-                    cand_rots = [90.0, 270.0, 0.0, 180.0] if raw_w > raw_h else [0.0, 180.0, 90.0, 270.0]
+                    parallel_rots = [90.0, 270.0] if raw_w > raw_h else [0.0, 180.0]
                 else:
-                    cand_rots = [0.0, 180.0, 90.0, 270.0] if raw_w >= raw_h else [90.0, 270.0, 0.0, 180.0]
+                    parallel_rots = [0.0, 180.0] if raw_w >= raw_h else [90.0, 270.0]
+                non_parallel_rots = [r for r in (0.0, 90.0, 180.0, 270.0) if r not in parallel_rots]
+                cand_rots = parallel_rots + non_parallel_rots
 
                 # Fraction along edge avoiding mounting holes near corners (0.25 .. 0.75)
                 frac = 0.5 if n == 1 else (0.24 + 0.52 * (idx / (n - 1)))
@@ -438,9 +496,14 @@ class DeterministicLegalizer:
                             ok, poly = is_feasible(des, ax, ay, rot, side, allow_flush_edge=el.flush_to_edge)
                             if not ok:
                                 continue
-                            # Prefer orientation whose signal pins are closer to board interior
+                            # Prefer orientation whose SMD/signal pins face inward and shell faces outward
                             pins_w = _transformed_pins(fp, ax, ay, rot)
-                            sig_pts = [
+                            smd_sig_pts = [
+                                pins_w[p.pad_number]
+                                for p in c.pins
+                                if not p.is_through_hole and p.net and net_type_map.get(p.net) != "GROUND" and p.pad_number in pins_w
+                            ]
+                            sig_pts = smd_sig_pts or [
                                 pins_w[p.pad_number]
                                 for p in c.pins
                                 if p.net and net_type_map.get(p.net) != "GROUND" and p.pad_number in pins_w
@@ -451,7 +514,8 @@ class DeterministicLegalizer:
                                 if sig_pts
                                 else 0.0
                             )
-                            cost = abs(shift) * 1.5 + inward_dist * 0.4 + (0.0 if rot in cand_rots[:2] else 2.0)
+                            orient_penalty = (25.0 if is_elongated else 3.0) if rot not in parallel_rots else 0.0
+                            cost = abs(shift) * 1.5 + inward_dist * 0.4 + orient_penalty
                             if best_edge_pose is None or cost < best_edge_pose[0]:
                                 best_edge_pose = (cost, ax, ay, rot, poly)
                             if abs(shift) < 1e-6:
@@ -501,6 +565,34 @@ class DeterministicLegalizer:
             ok = spiral_place(des, tx, ty, preferred_sides_for(des), step_mm=0.75)
             if not ok:
                 diagnostics.warnings.append(f"Failed to legalize core IC {des}.")
+
+        # ---------------- STAGE 2.5: Ordered power-entry / protection chains (e.g. J1 -> TVS -> Fuse -> U1) ----------------
+        # Keep decoupling-paired caps for Stage 3 so they always snap tight to their IC power pin!
+        decoupling_cap_set = {dp.capacitor_designator for dp in plan.decoupling_pairings}
+        for chain in plan.ordered_chains:
+            valid_seq = [d for d in chain.designators if d in comp_map]
+            if len(valid_seq) < 2:
+                continue
+            for idx, des in enumerate(valid_seq):
+                if des in placed or des in decoupling_cap_set:
+                    continue
+                # Interpolate target along the line between nearest placed predecessor and successor
+                prev_pt = next(((placed[d].x_mm, placed[d].y_mm) for d in reversed(valid_seq[:idx]) if d in placed), None)
+                next_pt = next(((placed[d].x_mm, placed[d].y_mm) for d in valid_seq[idx + 1 :] if d in placed), None)
+                if prev_pt and next_pt:
+                    prev_idx = max(i for i in range(idx) if valid_seq[i] in placed)
+                    next_idx = min(i for i in range(idx + 1, len(valid_seq)) if valid_seq[i] in placed)
+                    t = (idx - prev_idx) / max(1, next_idx - prev_idx)
+                    tx = prev_pt[0] + t * (next_pt[0] - prev_pt[0])
+                    ty = prev_pt[1] + t * (next_pt[1] - prev_pt[1])
+                elif prev_pt:
+                    tx, ty = prev_pt[0] * 0.8 + board_center[0] * 0.2, prev_pt[1] * 0.8 + board_center[1] * 0.2
+                elif next_pt:
+                    tx, ty = next_pt[0] * 0.8 + board_center[0] * 0.2, next_pt[1] * 0.8 + board_center[1] * 0.2
+                else:
+                    nx, ny = REGION_ANCHORS_NORM.get(comp_zone_region.get(des, "WEST"), (0.25, 0.5))
+                    tx, ty = bx.min_x + bx.width * nx, bx.min_y + bx.height * ny
+                spiral_place(des, tx, ty, preferred_sides_for(des), step_mm=0.5)
 
         # ---------------- STAGE 3: Decoupling pairings (pin-snapped) & Proximity groups ----------------
         pairings_sorted = sorted(
@@ -556,6 +648,7 @@ class DeterministicLegalizer:
                 step_mm=0.5,
                 max_radius_mm=max(dp.max_distance_mm * 3.0, 12.0),
                 pin_target=(dp.target_power_net, px, py),
+                ic_center_for_polarity=(ic_placed.x_mm, ic_placed.y_mm),
             )
             if ok and cap_des in placed:
                 cap_p = placed[cap_des]
@@ -588,11 +681,63 @@ class DeterministicLegalizer:
             ax = sum(p[0] for p in clk_pts) / len(clk_pts) if clk_pts else anc.x_mm
             ay = sum(p[1] for p in clk_pts) / len(clk_pts) if clk_pts else anc.y_mm
 
-            for mem in pg.member_designators:
+            # Place CRYSTAL first, then snap load capacitors directly to the crystal's matching clock pin
+            # with GND oriented OUTWARD toward open ground copper & crystal via fence!
+            members_ordered = sorted(
+                pg.member_designators,
+                key=lambda d: (0 if (d in comp_map and comp_map[d].category_hint == "CRYSTAL") else 1, d),
+            )
+            placed_crystal_des: str | None = None
+            for mem in members_ordered:
                 if mem not in comp_map or mem in placed:
                     continue
                 sides = [anc.layer] if pg.same_side_required else preferred_sides_for(mem)
-                spiral_place(mem, ax, ay, sides, step_mm=0.5, max_radius_mm=max(pg.max_radius_mm * 2.5, 12.0))
+                if comp_map[mem].category_hint == "CRYSTAL":
+                    spiral_place(
+                        mem,
+                        ax,
+                        ay,
+                        sides,
+                        step_mm=0.5,
+                        max_radius_mm=max(pg.max_radius_mm * 2.5, 12.0),
+                        extra_gap_mm=0.45,
+                    )
+                    if mem in placed:
+                        placed_crystal_des = mem
+                else:
+                    tx, ty = ax, ay
+                    pin_tgt: tuple[str, float, float] | None = None
+                    pol_center: tuple[float, float] | None = (anc.x_mm, anc.y_mm)
+                    if placed_crystal_des and placed_crystal_des in placed:
+                        xp = placed[placed_crystal_des]
+                        xc = comp_map[placed_crystal_des]
+                        mem_nets = {p.net for p in comp_map[mem].pins if p.net and p.net.upper() != "GND"}
+                        shared_pts = [
+                            (p.net, xp.pin_world_coords[p.pad_number])
+                            for p in xc.pins
+                            if p.net in mem_nets and p.pad_number in xp.pin_world_coords
+                        ]
+                        if shared_pts:
+                            snet, (sx, sy) = shared_pts[0]
+                            # Bias target slightly outward from MCU+Crystal midpoint so load cap GND faces open copper
+                            out_x = sx - anc.x_mm
+                            out_y = sy - anc.y_mm
+                            nrm = math.hypot(out_x, out_y) or 1.0
+                            tx = sx + (out_x / nrm) * 1.4
+                            ty = sy + (out_y / nrm) * 1.4
+                            pin_tgt = (snet, sx, sy)
+                            pol_center = (xp.x_mm, xp.y_mm)
+                    spiral_place(
+                        mem,
+                        tx,
+                        ty,
+                        sides,
+                        step_mm=0.5,
+                        max_radius_mm=max(pg.max_radius_mm * 2.5, 12.0),
+                        pin_target=pin_tgt,
+                        ic_center_for_polarity=pol_center,
+                        extra_gap_mm=0.25,
+                    )
 
         # ---------------- STAGE 4: Remaining passives, LEDs, keys & misc ----------------
         remaining = [d for d in sorted(comp_map) if d not in placed]
