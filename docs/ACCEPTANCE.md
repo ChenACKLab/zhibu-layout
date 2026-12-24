@@ -11,7 +11,7 @@
 | 编号 | 所属模块 / 场景 | 输入 / 触发指令 | 预期量化结果（客观验收标准） | 实际表现与证据 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **ACC-01** | **数据契约与安全边界**<br>（Schema & 多模型配置） | `pytest tests/unit/test_schemas_and_config.py` | 1. 4 份核心契约 Schema 校验通过且与 `docs/schemas/*.schema.json` 一致；<br>2. `LayoutPlan` 传入任何 `x_mm`/`y_mm` 绝对坐标字段时**100% 拒绝报错**；<br>3. `LayoutConstraints` 中 `L3_FALLBACK` 缺少 `fallback_reason` 时**100% 拒绝**；<br>4. 5 家模型厂商配置完整加载且支持单/双面及多层板字段。 | `pytest tests/unit/test_schemas_and_config.py` 实测 `7 passed in 0.32s`；4 份 Schema 同步导出至 `docs/schemas/`，绝对坐标与缺失 L3 原因均被 Pydantic `extra="forbid"` / 校验器拦截。 | ✅ 已通过（Step 1） |
-| **ACC-02** | **模块 1：原生工程解析**<br>（在线模式 `.eprj3` 解析） | `python -m src.parser --project <case.eprj3> --out board_context.json` | 1. 在 `ONLINE` 模式下通过 `lceda-pro` CLI 打开真实 `.eprj3` 并解析；<br>2. 成功输出符合 `BoardContext` Schema 的 JSON，器件数/立创编号 `Cxxxx`/焊盘网络/板框尺寸/物理叠层与 EDA 内完全一致；<br>3. 坐标精确完成 `mil -> mm` 换算且清理 CLI 自建会话无窗口残留。 | 尚未开始 | ⏳ 待开发（Step 2） |
+| **ACC-02** | **模块 1：原生工程解析**<br>（在线模式 `.eprj3` 解析） | `python -m src.parser --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --out runs/case1_board_context.json` | 1. 在 `ONLINE` 模式下通过 `lceda-pro` CLI 打开真实 `.eprj3` 并解析；<br>2. 成功输出符合 `BoardContext` Schema 的 JSON，器件数/立创编号 `Cxxxx`/焊盘网络/板框尺寸/物理叠层与 EDA 内完全一致；<br>3. 坐标精确完成 `mil -> mm` 换算且清理 CLI 自建会话无窗口残留。 | 实测通过：`pytest` 12/12 通过；在线模式运行 `python -m src.parser` 成功解析真实 `case_1_usb_uart_power.eprj3`（2L、46.0×34.0 mm、14 颗真实立创器件含 `Cxxxx`、11 条网表、1 组 USB 差分对、4 颗 M3 安装孔、4 个原理图聚类），无残留 CLI 会话。 | ✅ 已通过（Step 2） |
 | **ACC-03** | **模块 2：三级漏斗知识检索**<br>（可溯源约束 & 零幻觉降级） | `python -m src.knowledge --context board_context.json --out layout_constraints.json` | 1. 100% 约束均附带合法 `source_level` 与非空 `citation`；<br>2. 命中 L1 通用规则与本地 L2 Datasheet 片段（精确到章节/页码）；<br>3. 对无 L1/L2 命中的关键芯片**必须生成显式 `L3_FALLBACK` 与 `fallback_notices`**，人工复核标记为 `true`，零幻觉条款。 | 尚未开始 | ⏳ 待开发（Step 3） |
 | **ACC-04** | **模块 3：LLM 主程规划器**<br>（高层决策 & 禁绝对坐标） | `python -m src.planner --context board_context.json --constraints layout_constraints.json --model <preset>` | 1. 输出严格通过 `LayoutPlan` 校验，不包含绝对坐标；<br>2. 0 个虚构位号/网络名（100% 校验存在于 `board_context.json`）；<br>3. 100% 显式回应全部 `P0`/`P1` 约束；<br>4. 正确支持单面优先及双面/多层板配置，记录 Token 与耗时。 | 尚未开始 | ⏳ 待开发（Step 4） |
 | **ACC-05** | **模块 4：确定性合法化施工**<br>（双面/多层 Legalizer + 写回 + 布线 + 铺铜） | `python -m src.engine --project <case.eprj3> --context board_context.json --plan layout_plan.json` | 1. 器件碰撞重叠数 = **0**，越出板框数 = **0**，侵犯安装孔/禁布区数 = **0**（支持 TOP/BOTTOM 双面独立占位 + THT 跨面占位）；<br>2. 锁边接插件朝向 100% 符合 `edge_locks`；去耦电容吸附距离满足阈值；<br>3. 成功通过 `PCB_PrimitiveComponent.modify` 写回真实 `.eprj3` 并执行自动布线与 GND 铺铜；所有写盘均作用于工作副本，不破坏源工程。 | 尚未开始 | ⏳ 待开发（Step 5） |
@@ -25,12 +25,13 @@
 
 | 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Case 1** | `tests/fixtures/case_1_power_mcu/` | 2 层板 / 单面贴片优先 | 最小闭环：电源稳压 + MCU/LED，去耦吸附、自动布线、GND 铺铜与 DRC=0 | ⏳ Step 2 准备 |
-| **Case 2** | `tests/fixtures/case_2_usb_crystal/` | 2 层板 / 含板边接插件 | USB-C/排针锁边朝向、晶振紧耦合组、L2 Datasheet 条款溯源与 L3 显式降级 | ⏳ Step 2/3 准备 |
-| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 双面碰撞 Legalizer、THT 跨面避让、安装孔禁布区、多层地平面铺铜与差分优先级 | ⏳ Step 5/6 准备 |
+| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔：基础解析、去耦吸附、锁边、自动布线与 DRC=0 | ✅ 已就绪（Step 2 实测解析） |
+| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统：16MHz 晶振紧耦合组、USB-C 锁边、L2 Datasheet 条款溯源与 L3 显式降级 | ⏳ 待构建 |
+| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板：双面碰撞 Legalizer、THT 跨面避让、安装孔禁布区、多层地平面铺铜与多模型横评 | ⏳ 待构建 |
 
 ---
 
 ## 三、里程碑验收变更记录
 
 - **2026-12-24（架构冻结 & Step 1）**：完成本机 `lceda-pro 4.1.128` 实测、赛事规则核查与多面板/全在线架构冻结；建立工程骨架、4 份核心契约 Pydantic 模型与 5 家模型配置模板。
+- **2026-12-24（Step 2）**：完成 `src/bridge/`（自动安全 stage + `mil↔mm` 换算）与 `src/parser/`（模块 1 工程解析），依托嘉立创全在线立创库构建 `case_1_usb_uart_power.eprj3` 并通过端到端真实解析验收（`ACC-02` 通过）。

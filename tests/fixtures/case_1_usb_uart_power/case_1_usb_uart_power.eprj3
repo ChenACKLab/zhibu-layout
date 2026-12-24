@@ -1,0 +1,96 @@
+{
+  "name": "zhibu-build-case-1-usb-uart-power",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-24 23:43:45",
+  "updated_at": "2026-12-24 23:43:45",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "开源 USB-C 转 TTL (CH340C) + AMS1117-3.3 稳压基准板（2层板，46x34mm，4xM3安装孔）",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "bf51e60001d6c599",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "6af9744b53c3a4ba": {
+        "uuid": "6af9744b53c3a4ba",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "bdc0ff3c3c632e67": {
+        "uuid": "bdc0ff3c3c632e67",
+        "name": "Schematic1",
+        "board": "6af9744b53c3a4ba",
+        "source": "",
+        "version": "1798127044499",
+        "updateTime": 1798127044499
+      }
+    },
+    "sheets": {
+      "2b422ea24091666f": {
+        "uuid": "2b422ea24091666f",
+        "title": "P1",
+        "schematic_uuid": "bdc0ff3c3c632e67",
+        "zIndex": 1,
+        "source": "",
+        "version": "1798127044499",
+        "updateTime": 1798127044499
+      }
+    },
+    "pcbs": {
+      "06d2c4f07de69496": {
+        "uuid": "06d2c4f07de69496",
+        "title": "PCB1",
+        "board": "6af9744b53c3a4ba",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1798127060195",
+        "updateTime": 1798127060195
+      }
+    },
+    "panels": {
+      "3bcc2234c6481ed1": {
+        "uuid": "3bcc2234c6481ed1",
+        "title": "Panel1",
+        "zIndex": null
+      }
+    },
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "bf51e60001d6c599",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}

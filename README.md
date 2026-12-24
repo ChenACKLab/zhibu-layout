@@ -107,14 +107,14 @@ pytest
 ### 4. 完整闭环复现命令（Step 6 完工后就绪）
 ```powershell
 # 默认模型运行闭环（最多 3 轮自动纠偏）
-python run_agent.py --project tests/fixtures/case_1_power_mcu/board.eprj3 --max-iters 3
+python run_agent.py --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --max-iters 3
 
 # 一键切换不同模型厂商横向对比（google / deepseek / kimi / openai / glm）
-python run_agent.py --project tests/fixtures/case_2_usb_crystal/board.eprj3 --model deepseek-chat --max-iters 3
-python run_agent.py --project tests/fixtures/case_2_usb_crystal/board.eprj3 --model kimi-k2 --max-iters 3
+python run_agent.py --project tests/fixtures/case_2_stm32_minsys/case_2_stm32_minsys.eprj3 --model deepseek-chat --max-iters 3
+python run_agent.py --project tests/fixtures/case_2_stm32_minsys/case_2_stm32_minsys.eprj3 --model kimi-k2 --max-iters 3
 
 # 人在回路审阅模式（仅产出 layout_plan.json，经人工确认后再执行施工）
-python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/board.eprj3 --plan-only
+python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_multilayer_dual_side.eprj3 --plan-only
 ```
 
 ---
@@ -124,9 +124,9 @@ python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/board.e
 详细量化目标、验收方法与各阶段实测状态请见：[**目标验收表（docs/ACCEPTANCE.md）**](docs/ACCEPTANCE.md)。
 
 计划提供 3 个梯度可运行基准测试案例（基于经典开源电路，依托嘉立创全在线元件库构建真实 `.eprj3`）：
-1. **Case 1 (`tests/fixtures/case_1_power_mcu`)**：电源稳压 + 指示灯/最小 MCU 控制板（验证基础解析、L1 规则、去耦吸附与闭环 DRC=0）。
-2. **Case 2 (`tests/fixtures/case_2_usb_crystal`)**：含板边 USB-C/排针 + 外部晶振 + 多路去耦电容的典型 2 层开发板（验证板边朝向锁定、L2 Datasheet 摘录溯源与 L3 降级提醒）。
-3. **Case 3 (`tests/fixtures/case_3_multilayer_dual_side`)**：支持双面贴片与 4 层板叠层的高密度接口/驱动板（验证双面碰撞合法化、安装孔禁布避让、多层铺铜与多模型横评）。
+1. **Case 1 (`tests/fixtures/case_1_usb_uart_power`)**：开源 USB-C 转 TTL（CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔）2 层基准板（验证基础解析、L1/L2 规则、去耦吸附、锁边朝向、自动布线与闭环 DRC=0）。
+2. **Case 2 (`tests/fixtures/case_2_stm32_minsys`)**：开源 STM32F103C8T6 最小系统板（2 层板，含 16MHz 外部晶振+负载电容、USB-C、多路去耦、复位按键、SWD 排针与未收录器件 L3 降级测试）。
+3. **Case 3 (`tests/fixtures/case_3_multilayer_dual_side`)**：4 层高密度双面贴片混合信号控制板（含 THT+SMD 混装、双面碰撞合法化、安装孔禁布避让、多层地/电平面铺铜与多模型横评）。
 
 ---
 

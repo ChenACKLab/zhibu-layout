@@ -1,0 +1,351 @@
+"""Safe Python wrapper for JLCEDA Pro (`lceda-pro`) desktop CLI with automatic project staging."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator
+
+
+class EdaCliError(RuntimeError):
+    """Raised when `lceda-pro` returns ok:false or non-JSON / non-zero output."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "CLI_ERROR",
+        command: list[str] | None = None,
+        raw: Any = None,
+    ) -> None:
+        super().__init__(f"[{code}] {message}")
+        self.code = code
+        self.message = message
+        self.command = command or []
+        self.raw = raw
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    session_id: str
+    render_id: str | None
+    path: str | None
+    headless: bool
+
+
+@dataclass(frozen=True)
+class StagedSession:
+    session: SessionInfo
+    staged_eprj3_file: Path
+    staged_project_dir: Path
+    was_staged: bool
+
+
+def normalize_eda_path(path: str | Path) -> str:
+    """Always use forward slashes when passing paths to `lceda-pro` or editor JS."""
+    return str(Path(path).resolve()).replace("\\", "/")
+
+
+def resolve_eprj3_entry(project_path: str | Path) -> tuple[Path, Path]:
+    """Resolve a user-supplied `.eprj3` file or its containing project directory.
+
+    Returns `(project_dir, eprj3_file)`.
+    """
+    p = Path(project_path).resolve()
+    if p.is_file() and p.suffix.lower() == ".eprj3":
+        return p.parent, p
+    if p.is_dir():
+        candidates = sorted(p.glob("*.eprj3"))
+        if len(candidates) == 1:
+            return p, candidates[0]
+        if len(candidates) > 1:
+            preferred = p / f"{p.name}.eprj3"
+            if preferred.exists():
+                return p, preferred
+            return p, candidates[0]
+    raise FileNotFoundError(
+        f"Could not find a valid `.eprj3` project manifest at: {project_path}"
+    )
+
+
+def discover_allowed_project_roots() -> list[Path]:
+    """Read JLCEDA Pro `APP_PROJECT_DIR` roots from local config.json."""
+    roots: list[Path] = []
+    config_candidates = [
+        Path.home() / "Documents" / "LCEDA-Pro" / "config.json",
+        Path.home() / "Documents" / "EasyEDA-Pro" / "config.json",
+    ]
+    for cfg_path in config_candidates:
+        if cfg_path.exists():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8", errors="replace"))
+                for raw_dir in cfg.get("APP_PROJECT_DIR", []) or []:
+                    d = Path(raw_dir)
+                    if d.exists() and d.resolve() not in roots:
+                        roots.append(d.resolve())
+            except Exception:
+                pass
+    default_projects = (Path.home() / "Documents" / "LCEDA-Pro" / "projects").resolve()
+    if default_projects.exists() and default_projects not in roots:
+        roots.append(default_projects)
+    return roots
+
+
+def is_under_any_root(path: Path, roots: list[Path]) -> bool:
+    resolved = path.resolve()
+    for root in roots:
+        try:
+            resolved.relative_to(root.resolve())
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+class LcedaCli:
+    """Drives `lceda-pro` over subprocess with strict JSON envelope checking."""
+
+    def __init__(self, executable: str | None = None) -> None:
+        self.executable = executable or os.environ.get("LCEDA_PRO_BIN") or "lceda-pro"
+        self._cached_version: str | None = None
+
+    def _run_raw(self, args: list[str], timeout_sec: float = 60.0) -> subprocess.CompletedProcess[str]:
+        cmd = [self.executable, *args]
+        try:
+            return subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+            )
+        except FileNotFoundError as exc:
+            raise EdaCliError(
+                f"Cannot find executable '{self.executable}'. Ensure JLCEDA Pro V4.1.70+ is installed and on PATH.",
+                code="CLI_NOT_FOUND",
+                command=cmd,
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise EdaCliError(
+                f"Command timed out after {timeout_sec}s: {' '.join(cmd)}",
+                code="SUBPROCESS_TIMEOUT",
+                command=cmd,
+            ) from exc
+
+    def _run_json(self, args: list[str], timeout_sec: float = 60.0) -> dict[str, Any]:
+        proc = self._run_raw(args, timeout_sec=timeout_sec)
+        stdout = (proc.stdout or "").strip()
+        if not stdout:
+            raise EdaCliError(
+                f"Empty stdout (rc={proc.returncode}): {(proc.stderr or '').strip()}",
+                code="EMPTY_OUTPUT",
+                command=[self.executable, *args],
+            )
+        try:
+            payload = json.loads(stdout)
+        except json.JSONDecodeError as exc:
+            raise EdaCliError(
+                f"Invalid JSON from lceda-pro (rc={proc.returncode}): {stdout[:400]}",
+                code="INVALID_JSON",
+                command=[self.executable, *args],
+                raw=stdout,
+            ) from exc
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            raise EdaCliError(
+                str(err.get("message") or payload),
+                code=str(err.get("code") or "CLI_FAILED"),
+                command=[self.executable, *args],
+                raw=payload,
+            )
+        return payload
+
+    def get_version(self) -> str:
+        """Read JLCEDA Pro version from `--help` header or doctor bridgeVersion."""
+        if self._cached_version:
+            return self._cached_version
+        proc = self._run_raw(["--help"], timeout_sec=20.0)
+        head = "\n".join((proc.stdout or "").splitlines()[:5])
+        match = re.search(r"(\d+\.\d+\.\d+(?:\.[0-9a-fA-F]+)?)", head)
+        if match:
+            self._cached_version = match.group(1)
+            return self._cached_version
+        try:
+            doc = self.doctor()
+            if doc.get("bridgeVersion"):
+                self._cached_version = str(doc["bridgeVersion"])
+                return self._cached_version
+        except EdaCliError:
+            pass
+        self._cached_version = "unknown"
+        return self._cached_version
+
+    def doctor(self) -> dict[str, Any]:
+        return self._run_json(["doctor"], timeout_sec=20.0)["value"]
+
+    def mode_query(self) -> str:
+        return str(self._run_json(["mode", "query"], timeout_sec=20.0)["value"]["mode"])
+
+    def session_list(self) -> list[dict[str, Any]]:
+        return list(self._run_json(["session", "list"], timeout_sec=20.0)["value"])
+
+    def open_session(
+        self,
+        project_path: str | Path | None = None,
+        *,
+        headless: bool = True,
+        timeout_sec: float = 90.0,
+    ) -> SessionInfo:
+        args = ["open", "--headless", "true" if headless else "false"]
+        if project_path is not None:
+            args += ["--path", normalize_eda_path(project_path)]
+        val = self._run_json(args, timeout_sec=timeout_sec)["value"]
+        return SessionInfo(
+            session_id=str(val["sessionId"]),
+            render_id=str(val["renderId"]) if val.get("renderId") is not None else None,
+            path=val.get("path"),
+            headless=bool(val.get("headless", headless)),
+        )
+
+    def close_session(self, session_id: str, *, destroy: bool = True) -> dict[str, Any]:
+        args = ["session", "close", "--session", str(session_id)]
+        if destroy:
+            args.append("--destroy")
+        return self._run_json(args, timeout_sec=30.0)["value"]
+
+    @contextmanager
+    def session(
+        self,
+        project_path: str | Path | None = None,
+        *,
+        headless: bool = True,
+        destroy_on_exit: bool = True,
+    ) -> Iterator[SessionInfo]:
+        """Context manager guaranteeing CLI-opened sessions are destroyed on exit."""
+        info = self.open_session(project_path, headless=headless)
+        try:
+            yield info
+        finally:
+            try:
+                self.close_session(info.session_id, destroy=destroy_on_exit)
+            except EdaCliError:
+                pass
+
+    @contextmanager
+    def open_eprj3(
+        self,
+        project_path: str | Path,
+        *,
+        write_back_dir: str | Path | None = None,
+        headless: bool = True,
+        force_stage_copy: bool = True,
+    ) -> Iterator[StagedSession]:
+        """Open any `.eprj3` project safely even if it lives outside `APP_PROJECT_DIR`.
+
+        JLCEDA Pro restricts `.eprj3` mounting to `APP_PROJECT_DIR` roots. When `force_stage_copy`
+        is True (default, protecting source fixtures from mutation) or when the project is outside
+        allowed roots, the project folder is staged into `<APP_PROJECT_DIR>/_zhibu_stage_<id>/`,
+        opened in a fresh CLI session, optionally synced back to `write_back_dir` AFTER session
+        teardown, and finally cleaned up.
+        """
+        src_dir, src_eprj3 = resolve_eprj3_entry(project_path)
+        roots = discover_allowed_project_roots()
+        need_stage = force_stage_copy or not is_under_any_root(src_eprj3, roots)
+
+        stage_parent: Path | None = None
+        if need_stage:
+            if not roots:
+                raise EdaCliError(
+                    "Could not locate JLCEDA Pro APP_PROJECT_DIR root for project staging.",
+                    code="NO_PROJECT_ROOT",
+                )
+            stage_root = roots[0]
+            stage_parent = stage_root / f"_zhibu_stage_{uuid.uuid4().hex[:10]}"
+            staged_dir = stage_parent / src_dir.name
+            staged_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src_dir, staged_dir)
+            target_eprj3 = staged_dir / src_eprj3.name
+        else:
+            staged_dir = src_dir
+            target_eprj3 = src_eprj3
+
+        session_info = self.open_session(target_eprj3, headless=headless)
+        try:
+            yield StagedSession(
+                session=session_info,
+                staged_eprj3_file=target_eprj3,
+                staged_project_dir=staged_dir,
+                was_staged=need_stage,
+            )
+        finally:
+            try:
+                self.close_session(session_info.session_id, destroy=True)
+            except EdaCliError:
+                pass
+            if write_back_dir is not None:
+                dest = Path(write_back_dir).resolve()
+                if dest.exists():
+                    shutil.rmtree(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(staged_dir, dest)
+            if stage_parent is not None:
+                shutil.rmtree(stage_parent, ignore_errors=True)
+
+    def invoke_file(
+        self,
+        session_id: str,
+        script_path: str | Path,
+        *,
+        args: dict[str, Any] | None = None,
+        timeout_ms: int = 60000,
+    ) -> Any:
+        cmd_args = [
+            "invoke",
+            "--session",
+            str(session_id),
+            "--code-file",
+            normalize_eda_path(script_path),
+            "--timeout",
+            str(int(timeout_ms)),
+        ]
+        if args is not None:
+            if not isinstance(args, dict):
+                raise ValueError("lceda-pro invoke --args requires a JSON object (dict).")
+            cmd_args += ["--args", json.dumps(args, ensure_ascii=False)]
+        timeout_sec = max(30.0, timeout_ms / 1000.0 + 20.0)
+        payload = self._run_json(cmd_args, timeout_sec=timeout_sec)
+        return payload.get("value")
+
+    def invoke_code(
+        self,
+        session_id: str,
+        code: str,
+        *,
+        args: dict[str, Any] | None = None,
+        timeout_ms: int = 60000,
+    ) -> Any:
+        """Always pass JS code via a temporary `--code-file` to avoid Windows 32KB CLI limit."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".js", encoding="utf-8", delete=False
+        ) as tmp:
+            tmp.write(code)
+            tmp_path = Path(tmp.name)
+        try:
+            return self.invoke_file(session_id, tmp_path, args=args, timeout_ms=timeout_ms)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def format_validate(self, file_path: str | Path) -> dict[str, Any]:
+        return self._run_json(
+            ["format", "validate", "--file", normalize_eda_path(file_path)],
+            timeout_sec=30.0,
+        )["value"]

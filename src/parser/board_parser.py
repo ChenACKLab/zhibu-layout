@@ -1,0 +1,723 @@
+"""Module 1: Normalize raw JLCEDA Pro board data into validated `BoardContext` (mm)."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
+from src.bridge.units import MIL_TO_MM, mil_to_mm, point_mil_to_mm
+from src.schemas.board_context import (
+    BBoxMm,
+    BoardContext,
+    BoardGeometry,
+    CanvasOriginMil,
+    ComponentCategory,
+    ComponentInfo,
+    DesignRules,
+    DiffPairSpec,
+    EdaMeta,
+    KeepoutRegion,
+    MountingHole,
+    NetInfo,
+    PinInfo,
+    PoseMm,
+    ProjectMeta,
+    SchematicCluster,
+    SizeMm,
+    StackupInfo,
+    StackupLayer,
+)
+
+PARSE_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "parse_board.js"
+
+# Standard SMD package size lookup (length_mm, width_mm) as fallback when pad span is tight
+PACKAGE_SIZE_HINTS_MM: dict[str, tuple[float, float]] = {
+    "0201": (0.8, 0.5),
+    "0402": (1.2, 0.7),
+    "0603": (1.8, 1.0),
+    "0805": (2.2, 1.4),
+    "1206": (3.4, 1.8),
+    "1210": (3.4, 2.7),
+    "SOT-23": (3.0, 2.5),
+    "SOT-223": (6.7, 7.0),
+    "SOP-8": (5.2, 6.2),
+    "SOIC-8": (5.2, 6.2),
+    "TSSOP-20": (6.7, 6.6),
+    "LQFP-48": (9.2, 9.2),
+    "LQFP-64": (12.2, 12.2),
+    "QFN-32": (5.4, 5.4),
+    "HC-49": (11.5, 4.8),
+    "3225": (3.4, 2.7),
+    "5032": (5.2, 3.4),
+    "TYPE-C": (9.2, 7.5),
+    "USB-C": (9.2, 7.5),
+}
+
+LAYER_ID_MAP = {
+    1: "TOP",
+    2: "BOTTOM",
+}
+
+
+def _extract_polygon_points_mil(poly_obj: Any) -> list[tuple[float, float]]:
+    """Extract (x, y) pairs in mil from EasyEDA IPCB_Polygon source arrays.
+
+    Handles:
+    - Rectangle command: `["R", x, y, width, height, rotation_deg, corner_radius]`
+      where `(x, y)` is top-left in EasyEDA Y-up coordinates (`y - height` is bottom).
+    - Polyline / line command sequences: `[x1, y1, "L", x2, y2, ...]` or `["L", x1, y1, ...]`.
+    - Nested complex polygon arrays: `[[...], [...]]`.
+    """
+    pts: list[tuple[float, float]] = []
+    if not poly_obj:
+        return pts
+
+    def _rect_to_pts(x: float, y: float, w: float, h: float, rot_deg: float = 0.0) -> list[tuple[float, float]]:
+        corners = [(0.0, 0.0), (w, 0.0), (w, -h), (0.0, -h)]
+        rad = math.radians(rot_deg)
+        ca, sa = math.cos(rad), math.sin(rad)
+        return [(x + dx * ca - dy * sa, y + dx * sa + dy * ca) for dx, dy in corners]
+
+    def walk(seq: Any) -> None:
+        if not isinstance(seq, list) or not seq:
+            return
+        if all(isinstance(el, list) for el in seq):
+            # Take outer boundary (first ring) for complex polygon
+            walk(seq[0])
+            return
+        if isinstance(seq[0], str) and seq[0].upper() == "R" and len(seq) >= 5:
+            x, y, w, h = float(seq[1]), float(seq[2]), float(seq[3]), float(seq[4])
+            rot = float(seq[5]) if len(seq) >= 6 and isinstance(seq[5], (int, float)) else 0.0
+            pts.extend(_rect_to_pts(x, y, w, h, rot))
+            return
+        nums: list[float] = []
+        i = 0
+        while i < len(seq):
+            item = seq[i]
+            if isinstance(item, str):
+                opcode = item.upper()
+                if opcode == "R" and i + 4 < len(seq):
+                    x, y, w, h = float(seq[i + 1]), float(seq[i + 2]), float(seq[i + 3]), float(seq[i + 4])
+                    rot = float(seq[i + 5]) if i + 5 < len(seq) and isinstance(seq[i + 5], (int, float)) else 0.0
+                    pts.extend(_rect_to_pts(x, y, w, h, rot))
+                    i += 7
+                    continue
+                if opcode in {"L", "M"}:
+                    i += 1
+                    continue
+                if opcode in {"ARC", "A"}:
+                    # Skip arc angle parameter if followed by (angle, x, y)
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if isinstance(item, (int, float)):
+                nums.append(float(item))
+            i += 1
+        for k in range(0, len(nums) - 1, 2):
+            pts.append((nums[k], nums[k + 1]))
+
+    walk(poly_obj)
+    # Deduplicate consecutive identical points
+    dedup: list[tuple[float, float]] = []
+    for p in pts:
+        if not dedup or math.hypot(p[0] - dedup[-1][0], p[1] - dedup[-1][1]) > 1e-3:
+            dedup.append(p)
+    if len(dedup) >= 2 and math.hypot(dedup[0][0] - dedup[-1][0], dedup[0][1] - dedup[-1][1]) <= 1e-3:
+        dedup.pop()
+    return dedup
+
+
+def _chain_outline_lines_mil(lines: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """Reconstruct a closed outline polygon from individual BOARD_OUTLINE line segments."""
+    if not lines:
+        return []
+    segs = [
+        ((float(ln["x1"]), float(ln["y1"])), (float(ln["x2"]), float(ln["y2"])))
+        for ln in lines
+    ]
+    used = [False] * len(segs)
+    chain: list[tuple[float, float]] = [segs[0][0], segs[0][1]]
+    used[0] = True
+
+    tol = 2.0  # 2 mil (~0.05 mm) endpoint snap tolerance
+    for _ in range(len(segs) - 1):
+        tail = chain[-1]
+        found_idx = -1
+        next_pt: tuple[float, float] | None = None
+        for idx, (a, b) in enumerate(segs):
+            if used[idx]:
+                continue
+            if math.hypot(a[0] - tail[0], a[1] - tail[1]) <= tol:
+                found_idx = idx
+                next_pt = b
+                break
+            if math.hypot(b[0] - tail[0], b[1] - tail[1]) <= tol:
+                found_idx = idx
+                next_pt = a
+                break
+        if found_idx < 0 or next_pt is None:
+            break
+        used[found_idx] = True
+        chain.append(next_pt)
+
+    if len(chain) >= 2 and math.hypot(chain[0][0] - chain[-1][0], chain[0][1] - chain[-1][1]) <= tol:
+        chain.pop()
+    return chain
+
+
+def _extract_hole_diameter_mm(hole_obj: Any) -> float:
+    if not hole_obj:
+        return 0.0
+    if isinstance(hole_obj, (int, float)):
+        return mil_to_mm(float(hole_obj)) if hole_obj > 0 else 0.0
+    if isinstance(hole_obj, list):
+        # EasyEDA pad hole format: e.g. ["ROUND", dia_mil] or ["SLOT", w_mil, h_mil]
+        nums = [float(x) for x in hole_obj if isinstance(x, (int, float)) and float(x) > 0]
+        return mil_to_mm(max(nums)) if nums else 0.0
+    if isinstance(hole_obj, dict):
+        for key in ("diameter", "holeDiameter", "width", "radius"):
+            val = hole_obj.get(key)
+            if isinstance(val, (int, float)) and val > 0:
+                return mil_to_mm(val * 2.0 if key == "radius" else val)
+    return 0.0
+
+
+def _extract_pad_extent_mm(pad_obj: Any) -> tuple[float, float]:
+    """Extract approximate pad (width_mm, height_mm) from EasyEDA pad geometry."""
+    if isinstance(pad_obj, list):
+        nums = [float(x) for x in pad_obj if isinstance(x, (int, float)) and float(x) > 0]
+        if len(nums) >= 2:
+            return (mil_to_mm(nums[0]), mil_to_mm(nums[1]))
+        if len(nums) == 1:
+            d = mil_to_mm(nums[0])
+            return (d, d)
+    if isinstance(pad_obj, dict):
+        w = pad_obj.get("width") or pad_obj.get("diameter") or 0
+        h = pad_obj.get("height") or pad_obj.get("diameter") or 0
+        if w > 0 and h > 0:
+            return (mil_to_mm(w), mil_to_mm(h))
+    return (0.6, 0.6)
+
+
+def _estimate_body_size_mm(
+    footprint: str,
+    name: str,
+    pins: list[PinInfo],
+    raw_pins: list[dict[str, Any]],
+    rotation_deg: float,
+) -> SizeMm:
+    """Compute rotation-normalized (unrotated) component body size in mm."""
+    # Rotate pin offsets back by -rotation_deg into local footprint frame
+    rad = math.radians(-rotation_deg)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+
+    xs: list[float] = []
+    ys: list[float] = []
+    for p, rp in zip(pins, raw_pins):
+        lx = p.rel_x_mm * cos_a - p.rel_y_mm * sin_a
+        ly = p.rel_x_mm * sin_a + p.rel_y_mm * cos_a
+        pw, ph = _extract_pad_extent_mm(rp.get("pad"))
+        xs.extend([lx - pw / 2.0, lx + pw / 2.0])
+        ys.extend([ly - ph / 2.0, ly + ph / 2.0])
+
+    pad_w = (max(xs) - min(xs)) if len(xs) >= 2 else 0.0
+    pad_h = (max(ys) - min(ys)) if len(ys) >= 2 else 0.0
+
+    # Add small silkscreen/courtyard margin around pads (0.4 mm total)
+    est_w = pad_w + 0.4 if pad_w > 0.2 else 0.0
+    est_h = pad_h + 0.4 if pad_h > 0.2 else 0.0
+
+    # Apply package hint floor if footprint/name matches standard package
+    text = f"{footprint} {name}".upper()
+    for pkg_key, (hw, hh) in PACKAGE_SIZE_HINTS_MM.items():
+        if pkg_key in text:
+            est_w = max(est_w, hw)
+            est_h = max(est_h, hh)
+            break
+
+    # Final safe lower bound
+    est_w = max(round(est_w, 3), 1.2)
+    est_h = max(round(est_h, 3), 1.0)
+    return SizeMm(width=est_w, height=est_h)
+
+
+def _classify_net(net_name: str, diff_net_set: set[str]) -> str:
+    upper = net_name.upper()
+    if upper in diff_net_set or re.search(r"(_DP|_DM|_P|_N|D\+|D-|TX\+|TX-|RX\+|RX-)$", upper):
+        if any(k in upper for k in ("USB", "ETH", "CAN", "HDMI", "LVDS", "DIFF", "D+", "D-", "DP", "DM")):
+            return "DIFF"
+    if re.search(r"(^|_)(GND|VSS|AGND|DGND|PGND)($|_)", upper):
+        return "GROUND"
+    if upper.startswith("LED_"):
+        return "SIGNAL"
+    if re.search(
+        r"(^|_)(VCC|VDD|VBUS|VIN|VOUT|VBAT|5V|3V3|3\.3V|1V8|12V|24V|AVDD|DVDD|PWR_IN|PWR_OUT)($|_)",
+        upper,
+    ) or upper in {"PWR", "POWER"}:
+        return "POWER"
+    if re.search(r"(CLK|XTAL|OSC|HSE|LSE|MCLK|SCLK|SCK)", upper):
+        return "CLOCK"
+    if re.search(r"(ADC|AIN|VREF|ANALOG|MIC|DAC)", upper):
+        return "ANALOG"
+    return "SIGNAL"
+
+
+def _classify_component(
+    designator: str,
+    name: str,
+    footprint: str,
+    pins: list[PinInfo],
+    net_types: dict[str, str],
+) -> tuple[ComponentCategory, bool]:
+    des = designator.upper()
+    text = f"{name} {footprint}".upper()
+    pin_nets = {p.net for p in pins if p.net}
+
+    if des.startswith(("H", "MH")) or "MOUNT" in text or "HOLE" in text:
+        return ("MOUNTING", False)
+    if des.startswith(("J", "P", "CN", "USB", "CON")) or any(
+        k in text for k in ("USB", "TYPE-C", "HDR", "HEADER", "CONN", "JACK", "DC-005", "XH", "PH2.0", "SWD")
+    ):
+        return ("INTERFACE_CONN", True)
+    if des.startswith(("SW", "KEY", "BTN")) or (
+        des.startswith(("K", "S")) and any(k in text for k in ("SW", "SWITCH", "KEY", "BUTTON", "TACT", "TS-"))
+    ):
+        return ("LED_KEY", True)
+    if des.startswith("LED") or (des.startswith("D") and "LED" in text):
+        return ("LED_KEY", False)
+    if des.startswith(("Y", "X")) or any(k in text for k in ("XTAL", "CRYSTAL", "OSC", "MHZ", "KHZ")):
+        return ("CRYSTAL", False)
+    if des.startswith("L") or "IND" in text:
+        return ("INDUCTOR", False)
+    if des.startswith("C"):
+        has_power = any(net_types.get(n) == "POWER" for n in pin_nets)
+        has_gnd = any(net_types.get(n) == "GROUND" for n in pin_nets)
+        if has_power and has_gnd:
+            return ("DECOUPLING_CAP", False)
+        return ("PASSIVE", False)
+    if des.startswith(("R", "RN", "FB", "F")):
+        return ("PASSIVE", False)
+    if des.startswith("U"):
+        if any(
+            k in text
+            for k in ("1117", "LDO", "BUCK", "BOOST", "MP1584", "TPS", "SY80", "ME6211", "LM2596", "RT9013", "XC6206", "REG")
+        ):
+            return ("POWER_IC", False)
+        if any(
+            k in text
+            for k in ("STM32", "ESP32", "RP2040", "CH32", "ATMEGA", "GD32", "NRF", "MCU", "MSP430", "PIC", "STC")
+        ) or len(pins) >= 16:
+            return ("MCU", False)
+    return ("OTHER", False)
+
+
+def _cluster_schematic_components(
+    sch_comps: list[dict[str, Any]],
+    valid_designators: set[str],
+    distance_threshold_sch: float = 220.0,
+) -> list[SchematicCluster]:
+    """Single-linkage spatial clustering on schematic coordinates per sheet."""
+    by_sheet: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for sc in sch_comps:
+        des = str(sc.get("designator") or "").strip()
+        if des and des in valid_designators:
+            by_sheet[str(sc.get("sheetName") or "P1")].append(sc)
+
+    clusters: list[SchematicCluster] = []
+    cluster_idx = 1
+    for sheet_name, items in sorted(by_sheet.items()):
+        n = len(items)
+        parent = list(range(n))
+
+        def find(a: int) -> int:
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+
+        for i in range(n):
+            for j in range(i + 1, n):
+                dx = float(items[i]["x"]) - float(items[j]["x"])
+                dy = float(items[i]["y"]) - float(items[j]["y"])
+                if math.hypot(dx, dy) <= distance_threshold_sch:
+                    ri, rj = find(i), find(j)
+                    if ri != rj:
+                        parent[ri] = rj
+
+        groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for i in range(n):
+            groups[find(i)].append(items[i])
+
+        for grp in groups.values():
+            des_list = sorted({str(it["designator"]) for it in grp})
+            cx = round(sum(float(it["x"]) for it in grp) / len(grp), 2)
+            cy = round(sum(float(it["y"]) for it in grp) / len(grp), 2)
+            clusters.append(
+                SchematicCluster(
+                    cluster_id=f"SCH-C{cluster_idx:02d}",
+                    sheet_name=sheet_name,
+                    label_hint=None,
+                    designators=des_list,
+                    centroid_sch=(cx, cy),
+                )
+            )
+            cluster_idx += 1
+    return clusters
+
+
+def _extract_design_rules(raw_rules: dict[str, Any]) -> DesignRules:
+    cfg = raw_rules.get("config") or {}
+    # Conservative JLC 2/4-layer defaults in mm when rule keys vary across EDA builds
+    min_clearance_mm = 0.15
+    min_trace_width_mm = 0.15
+    min_via_drill_mm = 0.30
+    min_via_diameter_mm = 0.60
+
+    def _find_numeric(obj: Any, keys: tuple[str, ...]) -> float | None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.lower() in keys and isinstance(v, (int, float)) and v > 0:
+                    return float(v)
+            for v in obj.values():
+                hit = _find_numeric(v, keys)
+                if hit is not None:
+                    return hit
+        elif isinstance(obj, list):
+            for item in obj:
+                hit = _find_numeric(item, keys)
+                if hit is not None:
+                    return hit
+        return None
+
+    c_mil = _find_numeric(cfg, ("clearance", "minclearance", "tracktotrack"))
+    w_mil = _find_numeric(cfg, ("trackwidth", "mintrackwidth", "linewidth"))
+    vd_mil = _find_numeric(cfg, ("viadrill", "viaborediameter", "minviadrill"))
+    vo_mil = _find_numeric(cfg, ("viadiameter", "minviadiameter"))
+    if c_mil:
+        min_clearance_mm = max(0.08, mil_to_mm(c_mil))
+    if w_mil:
+        min_trace_width_mm = max(0.08, mil_to_mm(w_mil))
+    if vd_mil:
+        min_via_drill_mm = max(0.15, mil_to_mm(vd_mil))
+    if vo_mil:
+        min_via_diameter_mm = max(min_via_drill_mm + 0.15, mil_to_mm(vo_mil))
+
+    diff_pairs: list[DiffPairSpec] = []
+    for dp in raw_rules.get("diffPairs") or []:
+        if isinstance(dp, dict) and dp.get("positiveNet") and dp.get("negativeNet"):
+            diff_pairs.append(
+                DiffPairSpec(
+                    name=str(dp.get("name") or f"{dp['positiveNet']}/{dp['negativeNet']}"),
+                    pos_net=str(dp["positiveNet"]),
+                    neg_net=str(dp["negativeNet"]),
+                    max_skew_mm=None,
+                )
+            )
+
+    return DesignRules(
+        rule_config_name=str(raw_rules.get("configName") or "Default"),
+        min_clearance_mm=round(min_clearance_mm, 4),
+        min_trace_width_mm=round(min_trace_width_mm, 4),
+        min_via_drill_mm=round(min_via_drill_mm, 4),
+        min_via_diameter_mm=round(min_via_diameter_mm, 4),
+        net_classes=list(raw_rules.get("netClasses") or []),
+        diff_pairs=diff_pairs,
+        equal_length_groups=list(raw_rules.get("eqGroups") or []),
+    )
+
+
+def normalize_raw_board(
+    raw: dict[str, Any],
+    *,
+    project_path: str | Path,
+    cli_version: str,
+    run_mode: str = "ONLINE",
+) -> BoardContext:
+    """Convert raw mil JSON emitted by `parse_board.js` into a validated `BoardContext`."""
+    origin_raw = raw.get("canvasOrigin") or {}
+    origin = CanvasOriginMil(
+        offset_x=float(origin_raw.get("offsetX", 0.0)),
+        offset_y=float(origin_raw.get("offsetY", 0.0)),
+    )
+
+    rules = _extract_design_rules(raw.get("rules") or {})
+    diff_net_set = {n for dp in rules.diff_pairs for n in (dp.pos_net, dp.neg_net)}
+
+    # 1. Build net map & classify net types first
+    net_to_pins: dict[str, list[str]] = defaultdict(list)
+    for rc in raw.get("components") or []:
+        des = str(rc.get("designator") or rc.get("primitiveId"))
+        for rp in rc.get("pins") or []:
+            net_name = rp.get("net")
+            if net_name:
+                net_to_pins[str(net_name)].append(f"{des}.{rp.get('padNumber', '')}")
+
+    net_types = {n: _classify_net(n, diff_net_set) for n in net_to_pins}
+    nets = [
+        NetInfo(name=n, net_type=net_types[n], pin_refs=sorted(set(prefs)))  # type: ignore[arg-type]
+        for n, prefs in sorted(net_to_pins.items())
+    ]
+
+    # 2. Build components
+    components: list[ComponentInfo] = []
+    mounting_holes: list[MountingHole] = []
+
+    for rc in raw.get("components") or []:
+        cx_mm, cy_mm = point_mil_to_mm(rc.get("x", 0.0), rc.get("y", 0.0))
+        rot = float(rc.get("rotation", 0.0)) % 360.0
+        raw_pins = rc.get("pins") or []
+        pins: list[PinInfo] = []
+        tht_count = 0
+        smd_count = 0
+        for rp in raw_pins:
+            px_mm, py_mm = point_mil_to_mm(rp.get("x", 0.0), rp.get("y", 0.0))
+            hole_dia = _extract_hole_diameter_mm(rp.get("hole"))
+            is_tht = hole_dia > 0.05 or int(rp.get("layer", 1)) == 12
+            if is_tht:
+                tht_count += 1
+            else:
+                smd_count += 1
+            pins.append(
+                PinInfo(
+                    pad_number=str(rp.get("padNumber", "")),
+                    pin_name=None,
+                    net=str(rp["net"]) if rp.get("net") else None,
+                    rel_x_mm=round(px_mm - cx_mm, 4),
+                    rel_y_mm=round(py_mm - cy_mm, 4),
+                    abs_x_mm=px_mm,
+                    abs_y_mm=py_mm,
+                    is_through_hole=is_tht,
+                )
+            )
+
+        if tht_count > 0 and smd_count > 0:
+            mount_type = "MIXED"
+        elif tht_count > 0:
+            mount_type = "THT"
+        elif smd_count > 0:
+            mount_type = "SMD"
+        else:
+            mount_type = "UNKNOWN"
+
+        other_props = rc.get("otherProperty") or {}
+        lcsc_part = rc.get("supplierId") or other_props.get("Supplier Part") or other_props.get("LCSC Part")
+        if lcsc_part is not None:
+            lcsc_part = str(lcsc_part).strip() or None
+        mpn = rc.get("manufacturerId") or other_props.get("Manufacturer Part")
+        if mpn is not None:
+            mpn = str(mpn).strip() or None
+        value = other_props.get("Value") or other_props.get("value")
+        if value is not None:
+            value = str(value).strip() or None
+
+        des = str(rc.get("designator") or rc.get("primitiveId"))
+        raw_name = str(rc.get("name") or "").strip()
+        if raw_name.startswith("={") and raw_name.endswith("}"):
+            ref_key = raw_name[2:-1].strip()
+            resolved = (
+                other_props.get(ref_key)
+                or (mpn if "manufacturer part" in ref_key.lower() else None)
+                or (value if ref_key.lower() == "value" else None)
+                or (lcsc_part if "supplier" in ref_key.lower() else None)
+                or mpn
+                or value
+            )
+            name = str(resolved).strip() if resolved else des
+        else:
+            name = raw_name or mpn or value or des
+        footprint = str(rc.get("footprint") or "")
+        body_size = _estimate_body_size_mm(footprint, name, pins, raw_pins, rot)
+        cat_hint, is_edge = _classify_component(des, name, footprint, pins, net_types)
+        layer_str = LAYER_ID_MAP.get(int(rc.get("layer", 1)), "TOP")
+
+        # Treat single-hole mounting footprint components as mounting holes too
+        if cat_hint == "MOUNTING" and len(raw_pins) == 1:
+            hole_d = _extract_hole_diameter_mm(raw_pins[0].get("hole")) or 3.2
+            mounting_holes.append(
+                MountingHole(
+                    id=des,
+                    x_mm=cx_mm,
+                    y_mm=cy_mm,
+                    drill_diameter_mm=round(hole_d, 3),
+                    keepout_radius_mm=round(max(hole_d * 0.9, hole_d / 2.0 + 1.2), 3),
+                    net=pins[0].net if pins else None,
+                )
+            )
+
+        components.append(
+            ComponentInfo(
+                primitive_id=str(rc["primitiveId"]),
+                designator=des,
+                name=name,
+                value=value,
+                lcsc_part=lcsc_part,
+                manufacturer=str(rc["manufacturer"]) if rc.get("manufacturer") else None,
+                mpn=mpn,
+                footprint=footprint,
+                mount_type=mount_type,  # type: ignore[arg-type]
+                layer=layer_str,  # type: ignore[arg-type]
+                current_pose=PoseMm(x_mm=cx_mm, y_mm=cy_mm, rotation_deg=round(rot, 2)),
+                body_size_mm=body_size,
+                pins=pins,
+                category_hint=cat_hint,
+                is_edge_candidate=is_edge,
+                locked=bool(rc.get("locked", False)),
+            )
+        )
+
+    # 3. Standalone mounting holes (through-hole pads with drill >= 1.5 mm)
+    for sp in raw.get("standalonePads") or []:
+        hole_d = _extract_hole_diameter_mm(sp.get("hole"))
+        if hole_d >= 1.5:
+            hx, hy = point_mil_to_mm(sp.get("x", 0.0), sp.get("y", 0.0))
+            mounting_holes.append(
+                MountingHole(
+                    id=str(sp.get("id") or f"MH-{len(mounting_holes) + 1}"),
+                    x_mm=hx,
+                    y_mm=hy,
+                    drill_diameter_mm=round(hole_d, 3),
+                    keepout_radius_mm=round(max(hole_d * 0.9, hole_d / 2.0 + 1.2), 3),
+                    net=str(sp["net"]) if sp.get("net") else None,
+                )
+            )
+
+    # 4. Reconstruct board outline polygon in mm
+    outline_pts_mil: list[tuple[float, float]] = []
+    for pl in raw.get("outlinePolylines") or []:
+        pts = _extract_polygon_points_mil(pl.get("polygon"))
+        if len(pts) >= 3 and len(pts) > len(outline_pts_mil):
+            outline_pts_mil = pts
+    if len(outline_pts_mil) < 3:
+        chained = _chain_outline_lines_mil(raw.get("outlineLines") or [])
+        if len(chained) >= 3:
+            outline_pts_mil = chained
+
+    if len(outline_pts_mil) >= 3:
+        outline_mm = [point_mil_to_mm(x, y) for x, y in outline_pts_mil]
+    else:
+        # Fallback bounding box around components/holes with 5 mm margin
+        xs = [c.current_pose.x_mm for c in components] + [h.x_mm for h in mounting_holes]
+        ys = [c.current_pose.y_mm for c in components] + [h.y_mm for h in mounting_holes]
+        if xs and ys:
+            x0, x1 = min(xs) - 10.0, max(xs) + 10.0
+            y0, y1 = min(ys) - 10.0, max(ys) + 10.0
+        else:
+            x0, y0, x1, y1 = 0.0, 0.0, 50.0, 40.0
+        outline_mm = [(round(x0, 3), round(y0, 3)), (round(x1, 3), round(y0, 3)), (round(x1, 3), round(y1, 3)), (round(x0, 3), round(y1, 3))]
+
+    ox = [p[0] for p in outline_mm]
+    oy = [p[1] for p in outline_mm]
+    bbox = BBoxMm(
+        min_x=round(min(ox), 4),
+        min_y=round(min(oy), 4),
+        max_x=round(max(ox), 4),
+        max_y=round(max(oy), 4),
+        width=round(max(max(ox) - min(ox), 1.0), 4),
+        height=round(max(max(oy) - min(oy), 1.0), 4),
+    )
+
+    # 5. Keepout regions
+    keepouts: list[KeepoutRegion] = []
+    for kr in raw.get("keepoutRegions") or []:
+        pts_mil = _extract_polygon_points_mil(kr.get("polygon"))
+        if len(pts_mil) >= 3:
+            keepouts.append(
+                KeepoutRegion(
+                    id=str(kr.get("id") or f"KO-{len(keepouts) + 1}"),
+                    layer=str(kr.get("layer", "ALL")),
+                    rule_type=str(kr.get("ruleType", "KEEPOUT")),
+                    polygon_mm=[point_mil_to_mm(x, y) for x, y in pts_mil],
+                )
+            )
+
+    # 6. Stackup layers (multi-layer ready; strictly respect active copperLayerCount)
+    copper_count = max(1, int(raw.get("copperLayerCount") or 2))
+    active_copper_ids = {1} if copper_count == 1 else ({1, 2} | set(range(15, 15 + max(0, copper_count - 2))))
+    stack_layers: list[StackupLayer] = []
+    for lyr in raw.get("allLayers") or []:
+        lid = int(lyr.get("id", 0))
+        if lid in active_copper_ids:
+            stack_layers.append(
+                StackupLayer(
+                    layer_id=lid,
+                    name=str(lyr.get("name") or f"Layer{lid}"),
+                    type=str(lyr.get("type") or "SIGNAL"),
+                    thickness_mm=None,
+                )
+            )
+
+    # 7. Schematic clusters
+    valid_des = {c.designator for c in components}
+    clusters = _cluster_schematic_components(raw.get("schematicComponents") or [], valid_des)
+
+    proj = raw.get("project") or {}
+    norm_mode = run_mode if run_mode in {"ONLINE", "HALF_OFFLINE", "OFFLINE"} else "ONLINE"
+
+    return BoardContext(
+        schema_version="1.0",
+        project=ProjectMeta(
+            name=str(proj.get("name") or Path(project_path).stem),
+            project_path=str(Path(project_path).resolve()).replace("\\", "/"),
+            project_uuid=str(proj.get("uuid") or ""),
+            board_name=str(proj.get("boardName") or "Board1"),
+            pcb_uuid=str(proj.get("pcbUuid") or ""),
+            parsed_at=datetime.now(timezone.utc),
+        ),
+        eda_meta=EdaMeta(
+            cli_version=cli_version,
+            run_mode=norm_mode,  # type: ignore[arg-type]
+            internal_unit="mm",
+            eda_data_unit="mil",
+            mil_to_mm=MIL_TO_MM,
+            canvas_origin_mil=origin,
+        ),
+        board=BoardGeometry(
+            outline_polygon_mm=outline_mm,
+            bbox_mm=bbox,
+            mounting_holes=mounting_holes,
+            keepout_regions=keepouts,
+        ),
+        stackup=StackupInfo(copper_layer_count=copper_count, layers=stack_layers),
+        design_rules=rules,
+        components=components,
+        nets=nets,
+        schematic_clusters=clusters,
+    )
+
+
+def parse_eprj3_project(
+    project_path: str | Path,
+    *,
+    board_name: str | None = None,
+    cli: LcedaCli | None = None,
+    headless: bool = True,
+) -> BoardContext:
+    """Open a real `.eprj3` project via `lceda-pro`, extract full PCB/SCH data, and return `BoardContext`."""
+    client = cli or LcedaCli()
+    _, eprj3_file = resolve_eprj3_entry(project_path)
+    version = client.get_version()
+    run_mode = client.mode_query()
+
+    args = {"boardName": board_name} if board_name else None
+    with client.open_eprj3(eprj3_file, headless=headless, force_stage_copy=True) as staged:
+        raw = client.invoke_file(
+            staged.session.session_id,
+            PARSE_SCRIPT,
+            args=args,
+            timeout_ms=90000,
+        )
+
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"parse_board.js returned unexpected payload: {type(raw)}")
+    return normalize_raw_board(
+        raw,
+        project_path=eprj3_file,
+        cli_version=version,
+        run_mode=run_mode,
+    )
