@@ -15,7 +15,7 @@ def render_eval_markdown(report: EvalReport) -> str:
     status_badge = "✅ PASS（全部达标）" if ps.overall_pass else "⚠️ NEEDS_ITERATION（待纠偏）"
 
     lines = [
-        f"# zhibu-layout 闭环评估报告 — `{report.run_id}`（第 {report.iteration} 轮）",
+        f"# 智布 Layout（ZonePilot）闭环评估报告 — `{report.run_id}`（第 {report.iteration} 轮）",
         "",
         f"> **总评**：{status_badge}  ",
         f"> **独立重开取证**：`reopened_in_fresh_session={vs.reopened_in_fresh_session}` | Session `{vs.session_id}` | CLI `v{vs.cli_version}`  ",

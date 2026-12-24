@@ -1,4 +1,4 @@
-# zhibu-layout 项目目标验收表（Target Acceptance Table）
+# 智布 Layout（ZonePilot / zhibu-layout）项目目标验收表（Target Acceptance Table）
 
 > 参赛话题：**#嘉立创EDA AI生态热身赛**  
 > 赛道：AI Agent 赛道  
