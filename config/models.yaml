@@ -1,0 +1,101 @@
+# zhibu-layout 多模型统一配置（支持 5 家主流模型厂商一键切换与横评）
+# 使用方式：python run_agent.py --project <path> --model <preset_name>
+
+default_model: gemini-flash
+
+defaults:
+  temperature: 0.1
+  max_tokens: 8192
+  timeout_sec: 120
+  max_retries: 3
+  enforce_json_schema: true
+
+models:
+  # 1. Google Gemini
+  gemini-flash:
+    provider: google
+    vendor_display: "Google"
+    protocol: google-genai
+    model: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    supports_structured_output: true
+    notes: "性价比高、原生 JSON Schema 约束输出稳定"
+
+  gemini-pro:
+    provider: google
+    vendor_display: "Google"
+    protocol: google-genai
+    model: gemini-2.5-pro
+    api_key_env: GEMINI_API_KEY
+    supports_structured_output: true
+    notes: "复杂多面板/高密度布局推理能力更强"
+
+  # 2. DeepSeek
+  deepseek-chat:
+    provider: deepseek
+    vendor_display: "DeepSeek"
+    protocol: openai-compatible
+    model: deepseek-chat
+    api_key_env: DEEPSEEK_API_KEY
+    base_url_env: DEEPSEEK_BASE_URL
+    default_base_url: "https://api.deepseek.com/v1"
+    supports_structured_output: true
+    notes: "DeepSeek 通用对话/结构化输出模型"
+
+  deepseek-reasoner:
+    provider: deepseek
+    vendor_display: "DeepSeek"
+    protocol: openai-compatible
+    model: deepseek-reasoner
+    api_key_env: DEEPSEEK_API_KEY
+    base_url_env: DEEPSEEK_BASE_URL
+    default_base_url: "https://api.deepseek.com/v1"
+    supports_structured_output: false
+    notes: "推理增强模型，通过 Prompt + Pydantic 校验重试输出 JSON"
+
+  # 3. Kimi (Moonshot AI)
+  kimi-k2:
+    provider: kimi
+    vendor_display: "Moonshot (Kimi)"
+    protocol: openai-compatible
+    model: kimi-k2-0711-preview
+    api_key_env: MOONSHOT_API_KEY
+    base_url_env: MOONSHOT_BASE_URL
+    default_base_url: "https://api.moonshot.cn/v1"
+    supports_structured_output: true
+    notes: "长上下文友好，适合大型网表与多份 Datasheet 摘要"
+
+  # 4. OpenAI
+  openai-gpt4o:
+    provider: openai
+    vendor_display: "OpenAI"
+    protocol: openai-compatible
+    model: gpt-4o
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    default_base_url: "https://api.openai.com/v1"
+    supports_structured_output: true
+    notes: "支持严格 JSON Schema 结构化输出"
+
+  openai-o4-mini:
+    provider: openai
+    vendor_display: "OpenAI"
+    protocol: openai-compatible
+    model: o4-mini
+    api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    default_base_url: "https://api.openai.com/v1"
+    supports_structured_output: true
+    notes: "高性价比推理模型"
+
+  # 5. GLM (智谱)
+  glm-4-plus:
+    provider: glm
+    vendor_display: "Zhipu (GLM)"
+    protocol: openai-compatible
+    model: glm-4-plus
+    api_key_env: ZHIPU_API_KEY
+    base_url_env: ZHIPU_BASE_URL
+    default_base_url: "https://open.bigmodel.cn/api/paas/v4"
+    supports_structured_output: true
+    notes: "智谱旗舰模型，中文硬件工程术语理解好"

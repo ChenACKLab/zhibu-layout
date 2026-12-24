@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhibu-layout"
+version = "0.1.0"
+description = "基于嘉立创EDA专业版 CLI 与 .eprj3 的可复现、可溯源、确定性与大模型解耦的闭环 PCB 布局布线 AI Agent 工作流"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.9.0",
+    "pyyaml>=6.0.2",
+    "numpy>=2.0.0",
+    "shapely>=2.0.6",
+    "httpx>=0.27.0",
+    "openai>=1.55.0",
+    "google-genai>=1.0.0",
+    "pypdf>=5.0.0",
+    "rich>=13.9.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

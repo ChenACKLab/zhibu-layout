@@ -1,0 +1,305 @@
+{
+  "$defs": {
+    "ConstraintCitation": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "description": "规则文件#ID 或手册文件名或开源案例ID",
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "location": {
+          "description": "规则ID / 手册章节与页码 / 开源参考位置",
+          "minLength": 1,
+          "title": "Location",
+          "type": "string"
+        },
+        "excerpt": {
+          "description": "原文条款摘要；L3 降级时注明无手册命中与通用工程依据",
+          "title": "Excerpt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "location",
+        "excerpt"
+      ],
+      "title": "ConstraintCitation",
+      "type": "object"
+    },
+    "ConstraintTargets": {
+      "additionalProperties": false,
+      "properties": {
+        "designators": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Designators",
+          "type": "array"
+        },
+        "nets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Nets",
+          "type": "array"
+        },
+        "pin_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pin Refs",
+          "type": "array"
+        }
+      },
+      "title": "ConstraintTargets",
+      "type": "object"
+    },
+    "ConstraintsSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "total_constraints": {
+          "minimum": 0,
+          "title": "Total Constraints",
+          "type": "integer"
+        },
+        "by_source_level": {
+          "$ref": "#/$defs/SourceLevelCounts"
+        },
+        "needs_human_review_count": {
+          "minimum": 0,
+          "title": "Needs Human Review Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_constraints",
+        "by_source_level",
+        "needs_human_review_count"
+      ],
+      "title": "ConstraintsSummary",
+      "type": "object"
+    },
+    "FallbackNotice": {
+      "additionalProperties": false,
+      "properties": {
+        "designator": {
+          "title": "Designator",
+          "type": "string"
+        },
+        "lcsc_part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lcsc Part"
+        },
+        "mpn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mpn"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "suggested_action": {
+          "minLength": 1,
+          "title": "Suggested Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "designator",
+        "reason",
+        "suggested_action"
+      ],
+      "title": "FallbackNotice",
+      "type": "object"
+    },
+    "LayoutConstraint": {
+      "additionalProperties": false,
+      "properties": {
+        "constraint_id": {
+          "pattern": "^C-\\d{3,}$",
+          "title": "Constraint Id",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "DECOUPLING",
+            "CRYSTAL_CLOCK",
+            "EDGE_CONNECTOR",
+            "THERMAL_POWER_LOOP",
+            "DIFF_PAIR",
+            "EMI_ISOLATION",
+            "ASSEMBLY_SIDE_POLICY",
+            "MOUNTING_KEEPOUT",
+            "VIA_BUDGET",
+            "STACKUP_REFERENCE",
+            "GENERAL"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "targets": {
+          "$ref": "#/$defs/ConstraintTargets"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "source_level": {
+          "enum": [
+            "L1_LOCAL",
+            "L2_DATASHEET",
+            "L2_OSHW",
+            "L3_FALLBACK"
+          ],
+          "title": "Source Level",
+          "type": "string"
+        },
+        "citation": {
+          "$ref": "#/$defs/ConstraintCitation"
+        },
+        "fallback_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fallback Reason"
+        },
+        "needs_human_review": {
+          "default": false,
+          "title": "Needs Human Review",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "constraint_id",
+        "category",
+        "priority",
+        "title",
+        "description",
+        "source_level",
+        "citation"
+      ],
+      "title": "LayoutConstraint",
+      "type": "object"
+    },
+    "SourceLevelCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "L1_LOCAL": {
+          "default": 0,
+          "minimum": 0,
+          "title": "L1 Local",
+          "type": "integer"
+        },
+        "L2_DATASHEET": {
+          "default": 0,
+          "minimum": 0,
+          "title": "L2 Datasheet",
+          "type": "integer"
+        },
+        "L2_OSHW": {
+          "default": 0,
+          "minimum": 0,
+          "title": "L2 Oshw",
+          "type": "integer"
+        },
+        "L3_FALLBACK": {
+          "default": 0,
+          "minimum": 0,
+          "title": "L3 Fallback",
+          "type": "integer"
+        }
+      },
+      "title": "SourceLevelCounts",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "project_name": {
+      "title": "Project Name",
+      "type": "string"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "title": "Generated At",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/ConstraintsSummary"
+    },
+    "constraints": {
+      "items": {
+        "$ref": "#/$defs/LayoutConstraint"
+      },
+      "title": "Constraints",
+      "type": "array"
+    },
+    "fallback_notices": {
+      "items": {
+        "$ref": "#/$defs/FallbackNotice"
+      },
+      "title": "Fallback Notices",
+      "type": "array"
+    }
+  },
+  "required": [
+    "project_name",
+    "generated_at",
+    "summary"
+  ],
+  "title": "LayoutConstraints",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

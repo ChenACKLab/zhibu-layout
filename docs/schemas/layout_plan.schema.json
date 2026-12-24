@@ -1,0 +1,592 @@
+{
+  "$defs": {
+    "AssemblyPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "placement_mode": {
+          "default": "SINGLE_SIDE_PREFERRED",
+          "enum": [
+            "SINGLE_SIDE_PREFERRED",
+            "DOUBLE_SIDE_ALLOWED",
+            "TOP_ONLY",
+            "BOTTOM_ONLY"
+          ],
+          "title": "Placement Mode",
+          "type": "string"
+        },
+        "primary_side": {
+          "default": "TOP",
+          "enum": [
+            "TOP",
+            "BOTTOM"
+          ],
+          "title": "Primary Side",
+          "type": "string"
+        },
+        "side_overrides": {
+          "description": "双面贴片策略下显式指定放 TOP 或 BOTTOM 的器件及工艺理由",
+          "items": {
+            "$ref": "#/$defs/SideOverride"
+          },
+          "title": "Side Overrides",
+          "type": "array"
+        }
+      },
+      "title": "AssemblyPolicy",
+      "type": "object"
+    },
+    "ConstraintResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "constraint_id": {
+          "pattern": "^C-\\d{3,}$",
+          "title": "Constraint Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "HONORED",
+            "PARTIAL",
+            "DEFERRED_TO_HUMAN"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "action_taken": {
+          "minLength": 1,
+          "title": "Action Taken",
+          "type": "string"
+        }
+      },
+      "required": [
+        "constraint_id",
+        "status",
+        "action_taken"
+      ],
+      "title": "ConstraintResponse",
+      "type": "object"
+    },
+    "DecouplingPairing": {
+      "additionalProperties": false,
+      "properties": {
+        "capacitor_designator": {
+          "title": "Capacitor Designator",
+          "type": "string"
+        },
+        "target_ic_designator": {
+          "title": "Target Ic Designator",
+          "type": "string"
+        },
+        "target_power_net": {
+          "title": "Target Power Net",
+          "type": "string"
+        },
+        "target_pin_numbers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Pin Numbers",
+          "type": "array"
+        },
+        "preferred_side": {
+          "default": "NEAREST_PIN",
+          "enum": [
+            "NEAREST_PIN",
+            "NORTH",
+            "SOUTH",
+            "EAST",
+            "WEST",
+            "BACKSIDE_UNDER_IC"
+          ],
+          "title": "Preferred Side",
+          "type": "string"
+        },
+        "max_distance_mm": {
+          "default": 3.0,
+          "maximum": 15.0,
+          "minimum": 0.5,
+          "title": "Max Distance Mm",
+          "type": "number"
+        },
+        "priority": {
+          "default": "P0",
+          "enum": [
+            "P0",
+            "P1",
+            "P2"
+          ],
+          "title": "Priority",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capacitor_designator",
+        "target_ic_designator",
+        "target_power_net"
+      ],
+      "title": "DecouplingPairing",
+      "type": "object"
+    },
+    "EdgeLock": {
+      "additionalProperties": false,
+      "properties": {
+        "designator": {
+          "title": "Designator",
+          "type": "string"
+        },
+        "edge": {
+          "enum": [
+            "NORTH",
+            "SOUTH",
+            "EAST",
+            "WEST"
+          ],
+          "title": "Edge",
+          "type": "string"
+        },
+        "order_along_edge": {
+          "minimum": 1,
+          "title": "Order Along Edge",
+          "type": "integer"
+        },
+        "side": {
+          "anyOf": [
+            {
+              "enum": [
+                "TOP",
+                "BOTTOM"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "AUTO",
+              "type": "string"
+            }
+          ],
+          "default": "AUTO",
+          "title": "Side"
+        },
+        "facing": {
+          "enum": [
+            "OUTWARD",
+            "INWARD",
+            "PARALLEL_CW",
+            "PARALLEL_CCW"
+          ],
+          "title": "Facing",
+          "type": "string"
+        },
+        "flush_to_edge": {
+          "default": true,
+          "title": "Flush To Edge",
+          "type": "boolean"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rationale"
+        }
+      },
+      "required": [
+        "designator",
+        "edge",
+        "order_along_edge",
+        "facing"
+      ],
+      "title": "EdgeLock",
+      "type": "object"
+    },
+    "LayoutZone": {
+      "additionalProperties": false,
+      "description": "Relative topological zone (strictly forbids millimeter x/y coordinates).",
+      "properties": {
+        "zone_id": {
+          "minLength": 1,
+          "title": "Zone Id",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "POWER",
+            "MCU_CORE",
+            "CLOCK",
+            "INTERFACE",
+            "ANALOG_SENSOR",
+            "RF",
+            "DRIVER",
+            "MISC"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "board_region": {
+          "enum": [
+            "NORTH",
+            "SOUTH",
+            "EAST",
+            "WEST",
+            "NORTH_WEST",
+            "NORTH_EAST",
+            "SOUTH_WEST",
+            "SOUTH_EAST",
+            "CENTER"
+          ],
+          "title": "Board Region",
+          "type": "string"
+        },
+        "preferred_side": {
+          "anyOf": [
+            {
+              "enum": [
+                "TOP",
+                "BOTTOM"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "AUTO",
+              "type": "string"
+            }
+          ],
+          "default": "AUTO",
+          "title": "Preferred Side"
+        },
+        "designators": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Designators",
+          "type": "array"
+        },
+        "preferred_orientation_deg": {
+          "anyOf": [
+            {
+              "enum": [
+                0,
+                90,
+                180,
+                270
+              ],
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preferred Orientation Deg"
+        },
+        "adjacent_zones": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Adjacent Zones",
+          "type": "array"
+        },
+        "keep_away_from_zones": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keep Away From Zones",
+          "type": "array"
+        }
+      },
+      "required": [
+        "zone_id",
+        "name",
+        "role",
+        "board_region",
+        "designators"
+      ],
+      "title": "LayoutZone",
+      "type": "object"
+    },
+    "ProximityGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "group_id": {
+          "title": "Group Id",
+          "type": "string"
+        },
+        "anchor_designator": {
+          "title": "Anchor Designator",
+          "type": "string"
+        },
+        "member_designators": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Member Designators",
+          "type": "array"
+        },
+        "max_radius_mm": {
+          "maximum": 30.0,
+          "minimum": 1.0,
+          "title": "Max Radius Mm",
+          "type": "number"
+        },
+        "same_side_required": {
+          "default": true,
+          "title": "Same Side Required",
+          "type": "boolean"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "anchor_designator",
+        "member_designators",
+        "max_radius_mm",
+        "reason"
+      ],
+      "title": "ProximityGroup",
+      "type": "object"
+    },
+    "RoutingPriority": {
+      "additionalProperties": false,
+      "properties": {
+        "rank": {
+          "minimum": 1,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "net_or_pair": {
+          "title": "Net Or Pair",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "POWER",
+            "DIFF_PAIR",
+            "CLOCK",
+            "ANALOG",
+            "HIGH_SPEED",
+            "SIGNAL"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "preferred_layers": {
+          "items": {
+            "enum": [
+              "TOP",
+              "BOTTOM",
+              "INNER_1",
+              "INNER_2",
+              "INNER_3",
+              "INNER_4",
+              "INNER_5",
+              "INNER_6",
+              "INNER_7",
+              "INNER_8"
+            ],
+            "type": "string"
+          },
+          "title": "Preferred Layers",
+          "type": "array"
+        },
+        "min_width_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Width Mm"
+        },
+        "avoid_vias": {
+          "default": true,
+          "title": "Avoid Vias",
+          "type": "boolean"
+        },
+        "notes": {
+          "default": "",
+          "title": "Notes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rank",
+        "net_or_pair",
+        "kind"
+      ],
+      "title": "RoutingPriority",
+      "type": "object"
+    },
+    "SideOverride": {
+      "additionalProperties": false,
+      "description": "Explicitly places specific components on TOP or BOTTOM for double-sided / multi-layer boards.",
+      "properties": {
+        "designator": {
+          "title": "Designator",
+          "type": "string"
+        },
+        "side": {
+          "enum": [
+            "TOP",
+            "BOTTOM"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "designator",
+        "side",
+        "reason"
+      ],
+      "title": "SideOverride",
+      "type": "object"
+    },
+    "ViaPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "minimize_vias": {
+          "default": true,
+          "title": "Minimize Vias",
+          "type": "boolean"
+        },
+        "max_vias_per_signal_net": {
+          "default": 2,
+          "maximum": 8,
+          "minimum": 0,
+          "title": "Max Vias Per Signal Net",
+          "type": "integer"
+        },
+        "prefer_same_layer_short_nets": {
+          "default": true,
+          "title": "Prefer Same Layer Short Nets",
+          "type": "boolean"
+        },
+        "ground_pour_layers": {
+          "description": "按板层叠层配置的铺铜参考层（支持 2/4/6/N 层）",
+          "items": {
+            "enum": [
+              "TOP",
+              "BOTTOM",
+              "INNER_1",
+              "INNER_2",
+              "INNER_3",
+              "INNER_4",
+              "INNER_5",
+              "INNER_6",
+              "INNER_7",
+              "INNER_8"
+            ],
+            "type": "string"
+          },
+          "title": "Ground Pour Layers",
+          "type": "array"
+        }
+      },
+      "title": "ViaPolicy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "High-level structured layout plan produced by Module 3 LLM Planner.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "iteration": {
+      "minimum": 1,
+      "title": "Iteration",
+      "type": "integer"
+    },
+    "design_rationale": {
+      "minLength": 1,
+      "title": "Design Rationale",
+      "type": "string"
+    },
+    "assembly_policy": {
+      "$ref": "#/$defs/AssemblyPolicy"
+    },
+    "via_policy": {
+      "$ref": "#/$defs/ViaPolicy"
+    },
+    "zones": {
+      "items": {
+        "$ref": "#/$defs/LayoutZone"
+      },
+      "minItems": 1,
+      "title": "Zones",
+      "type": "array"
+    },
+    "edge_locks": {
+      "items": {
+        "$ref": "#/$defs/EdgeLock"
+      },
+      "title": "Edge Locks",
+      "type": "array"
+    },
+    "decoupling_pairings": {
+      "items": {
+        "$ref": "#/$defs/DecouplingPairing"
+      },
+      "title": "Decoupling Pairings",
+      "type": "array"
+    },
+    "proximity_groups": {
+      "items": {
+        "$ref": "#/$defs/ProximityGroup"
+      },
+      "title": "Proximity Groups",
+      "type": "array"
+    },
+    "routing_priorities": {
+      "items": {
+        "$ref": "#/$defs/RoutingPriority"
+      },
+      "title": "Routing Priorities",
+      "type": "array"
+    },
+    "constraint_responses": {
+      "items": {
+        "$ref": "#/$defs/ConstraintResponse"
+      },
+      "title": "Constraint Responses",
+      "type": "array"
+    }
+  },
+  "required": [
+    "iteration",
+    "design_rationale",
+    "assembly_policy",
+    "via_policy",
+    "zones"
+  ],
+  "title": "LayoutPlan",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

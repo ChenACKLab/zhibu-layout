@@ -1,0 +1,538 @@
+{
+  "$defs": {
+    "ConstraintCheckResult": {
+      "additionalProperties": false,
+      "properties": {
+        "constraint_id": {
+          "title": "Constraint Id",
+          "type": "string"
+        },
+        "source_level": {
+          "enum": [
+            "L1_LOCAL",
+            "L2_DATASHEET",
+            "L2_OSHW",
+            "L3_FALLBACK"
+          ],
+          "title": "Source Level",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "measured_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Measured Value"
+        },
+        "threshold_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threshold Value"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "constraint_id",
+        "source_level",
+        "passed",
+        "detail"
+      ],
+      "title": "ConstraintCheckResult",
+      "type": "object"
+    },
+    "DrcViolationItem": {
+      "additionalProperties": false,
+      "properties": {
+        "rule_name": {
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "error_type": {
+          "title": "Error Type",
+          "type": "string"
+        },
+        "layer_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Layer Ids",
+          "type": "array"
+        },
+        "position_mm": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position Mm",
+          "type": "array"
+        },
+        "obj1": {
+          "title": "Obj1",
+          "type": "string"
+        },
+        "obj2": {
+          "title": "Obj2",
+          "type": "string"
+        },
+        "min_distance_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Distance Mm"
+        },
+        "clearance_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clearance Mm"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_name",
+        "error_type",
+        "position_mm",
+        "obj1",
+        "obj2",
+        "explanation"
+      ],
+      "title": "DrcViolationItem",
+      "type": "object"
+    },
+    "EvalMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "copper_layer_count": {
+          "minimum": 1,
+          "title": "Copper Layer Count",
+          "type": "integer"
+        },
+        "drc_error_count": {
+          "minimum": 0,
+          "title": "Drc Error Count",
+          "type": "integer"
+        },
+        "drc_warning_count": {
+          "minimum": 0,
+          "title": "Drc Warning Count",
+          "type": "integer"
+        },
+        "total_ratlines_initial": {
+          "minimum": 0,
+          "title": "Total Ratlines Initial",
+          "type": "integer"
+        },
+        "unrouted_ratlines": {
+          "minimum": 0,
+          "title": "Unrouted Ratlines",
+          "type": "integer"
+        },
+        "unrouted_rate": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Unrouted Rate",
+          "type": "number"
+        },
+        "total_trace_length_mm": {
+          "minimum": 0.0,
+          "title": "Total Trace Length Mm",
+          "type": "number"
+        },
+        "via_count": {
+          "minimum": 0,
+          "title": "Via Count",
+          "type": "integer"
+        },
+        "diff_pair_max_skew_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diff Pair Max Skew Mm"
+        },
+        "side_distribution": {
+          "$ref": "#/$defs/SideDistribution"
+        },
+        "constraint_compliance_rate": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Constraint Compliance Rate",
+          "type": "number"
+        },
+        "avg_decoupling_distance_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Avg Decoupling Distance Mm"
+        }
+      },
+      "required": [
+        "copper_layer_count",
+        "drc_error_count",
+        "drc_warning_count",
+        "total_ratlines_initial",
+        "unrouted_ratlines",
+        "unrouted_rate",
+        "total_trace_length_mm",
+        "via_count",
+        "side_distribution",
+        "constraint_compliance_rate"
+      ],
+      "title": "EvalMetrics",
+      "type": "object"
+    },
+    "PassStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "overall_pass": {
+          "title": "Overall Pass",
+          "type": "boolean"
+        },
+        "drc_zero_pass": {
+          "title": "Drc Zero Pass",
+          "type": "boolean"
+        },
+        "routing_complete_pass": {
+          "title": "Routing Complete Pass",
+          "type": "boolean"
+        },
+        "constraints_pass": {
+          "title": "Constraints Pass",
+          "type": "boolean"
+        },
+        "blocking_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Blocking Reasons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "overall_pass",
+        "drc_zero_pass",
+        "routing_complete_pass",
+        "constraints_pass"
+      ],
+      "title": "PassStatus",
+      "type": "object"
+    },
+    "RunTelemetry": {
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "google",
+            "deepseek",
+            "kimi",
+            "openai",
+            "glm"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "prompt_tokens": {
+          "minimum": 0,
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "completion_tokens": {
+          "minimum": 0,
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "total_tokens": {
+          "minimum": 0,
+          "title": "Total Tokens",
+          "type": "integer"
+        },
+        "llm_latency_sec": {
+          "minimum": 0.0,
+          "title": "Llm Latency Sec",
+          "type": "number"
+        },
+        "engine_latency_sec": {
+          "minimum": 0.0,
+          "title": "Engine Latency Sec",
+          "type": "number"
+        },
+        "total_latency_sec": {
+          "minimum": 0.0,
+          "title": "Total Latency Sec",
+          "type": "number"
+        },
+        "router_backend": {
+          "enum": [
+            "lceda_builtin",
+            "freerouting_dsn_ses",
+            "placement_only_fallback"
+          ],
+          "title": "Router Backend",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "llm_latency_sec",
+        "engine_latency_sec",
+        "total_latency_sec",
+        "router_backend"
+      ],
+      "title": "RunTelemetry",
+      "type": "object"
+    },
+    "SideDistribution": {
+      "additionalProperties": false,
+      "properties": {
+        "top_smd_count": {
+          "minimum": 0,
+          "title": "Top Smd Count",
+          "type": "integer"
+        },
+        "bottom_smd_count": {
+          "minimum": 0,
+          "title": "Bottom Smd Count",
+          "type": "integer"
+        },
+        "tht_count": {
+          "minimum": 0,
+          "title": "Tht Count",
+          "type": "integer"
+        },
+        "primary_side_smd_ratio": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Primary Side Smd Ratio",
+          "type": "number"
+        }
+      },
+      "required": [
+        "top_smd_count",
+        "bottom_smd_count",
+        "tht_count",
+        "primary_side_smd_ratio"
+      ],
+      "title": "SideDistribution",
+      "type": "object"
+    },
+    "UnroutedNetItem": {
+      "additionalProperties": false,
+      "properties": {
+        "net": {
+          "title": "Net",
+          "type": "string"
+        },
+        "unrouted_count": {
+          "minimum": 1,
+          "title": "Unrouted Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "net",
+        "unrouted_count"
+      ],
+      "title": "UnroutedNetItem",
+      "type": "object"
+    },
+    "VerificationSession": {
+      "additionalProperties": false,
+      "properties": {
+        "eprj3_path": {
+          "title": "Eprj3 Path",
+          "type": "string"
+        },
+        "reopened_in_fresh_session": {
+          "const": true,
+          "default": true,
+          "title": "Reopened In Fresh Session",
+          "type": "boolean"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "verified_at": {
+          "format": "date-time",
+          "title": "Verified At",
+          "type": "string"
+        },
+        "cli_version": {
+          "title": "Cli Version",
+          "type": "string"
+        },
+        "drc_state": {
+          "enum": [
+            "passed",
+            "failed",
+            "incomplete",
+            "notChecked"
+          ],
+          "title": "Drc State",
+          "type": "string"
+        },
+        "screenshot_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screenshot Path"
+        }
+      },
+      "required": [
+        "eprj3_path",
+        "session_id",
+        "verified_at",
+        "cli_version",
+        "drc_state"
+      ],
+      "title": "VerificationSession",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "iteration": {
+      "minimum": 1,
+      "title": "Iteration",
+      "type": "integer"
+    },
+    "verification_session": {
+      "$ref": "#/$defs/VerificationSession"
+    },
+    "run_telemetry": {
+      "$ref": "#/$defs/RunTelemetry"
+    },
+    "metrics": {
+      "$ref": "#/$defs/EvalMetrics"
+    },
+    "pass_status": {
+      "$ref": "#/$defs/PassStatus"
+    },
+    "constraint_checks": {
+      "items": {
+        "$ref": "#/$defs/ConstraintCheckResult"
+      },
+      "title": "Constraint Checks",
+      "type": "array"
+    },
+    "drc_violations": {
+      "items": {
+        "$ref": "#/$defs/DrcViolationItem"
+      },
+      "title": "Drc Violations",
+      "type": "array"
+    },
+    "unrouted_nets": {
+      "items": {
+        "$ref": "#/$defs/UnroutedNetItem"
+      },
+      "title": "Unrouted Nets",
+      "type": "array"
+    },
+    "feedback_for_next_iter": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Feedback For Next Iter",
+      "type": "array"
+    }
+  },
+  "required": [
+    "run_id",
+    "iteration",
+    "verification_session",
+    "run_telemetry",
+    "metrics",
+    "pass_status"
+  ],
+  "title": "EvalReport",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,36 @@
+# zhibu-layout 项目目标验收表（Target Acceptance Table）
+
+> 参赛话题：**#嘉立创EDA AI生态热身赛**  
+> 赛道：AI Agent 赛道  
+> 说明：本表随真实开发里程碑持续更新，每一项“已通过”状态均对应可复现命令与真实日志/产物证据，严禁提前勾选或填写未经实测的数据。
+
+---
+
+## 一、V1 核心功能与量化验收指标
+
+| 编号 | 所属模块 / 场景 | 输入 / 触发指令 | 预期量化结果（客观验收标准） | 实际表现与证据 | 当前状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **ACC-01** | **数据契约与安全边界**<br>（Schema & 多模型配置） | `pytest tests/unit/test_schemas_and_config.py` | 1. 4 份核心契约 Schema 校验通过且与 `docs/schemas/*.schema.json` 一致；<br>2. `LayoutPlan` 传入任何 `x_mm`/`y_mm` 绝对坐标字段时**100% 拒绝报错**；<br>3. `LayoutConstraints` 中 `L3_FALLBACK` 缺少 `fallback_reason` 时**100% 拒绝**；<br>4. 5 家模型厂商配置完整加载且支持单/双面及多层板字段。 | `pytest tests/unit/test_schemas_and_config.py` 实测 `7 passed in 0.32s`；4 份 Schema 同步导出至 `docs/schemas/`，绝对坐标与缺失 L3 原因均被 Pydantic `extra="forbid"` / 校验器拦截。 | ✅ 已通过（Step 1） |
+| **ACC-02** | **模块 1：原生工程解析**<br>（在线模式 `.eprj3` 解析） | `python -m src.parser --project <case.eprj3> --out board_context.json` | 1. 在 `ONLINE` 模式下通过 `lceda-pro` CLI 打开真实 `.eprj3` 并解析；<br>2. 成功输出符合 `BoardContext` Schema 的 JSON，器件数/立创编号 `Cxxxx`/焊盘网络/板框尺寸/物理叠层与 EDA 内完全一致；<br>3. 坐标精确完成 `mil -> mm` 换算且清理 CLI 自建会话无窗口残留。 | 尚未开始 | ⏳ 待开发（Step 2） |
+| **ACC-03** | **模块 2：三级漏斗知识检索**<br>（可溯源约束 & 零幻觉降级） | `python -m src.knowledge --context board_context.json --out layout_constraints.json` | 1. 100% 约束均附带合法 `source_level` 与非空 `citation`；<br>2. 命中 L1 通用规则与本地 L2 Datasheet 片段（精确到章节/页码）；<br>3. 对无 L1/L2 命中的关键芯片**必须生成显式 `L3_FALLBACK` 与 `fallback_notices`**，人工复核标记为 `true`，零幻觉条款。 | 尚未开始 | ⏳ 待开发（Step 3） |
+| **ACC-04** | **模块 3：LLM 主程规划器**<br>（高层决策 & 禁绝对坐标） | `python -m src.planner --context board_context.json --constraints layout_constraints.json --model <preset>` | 1. 输出严格通过 `LayoutPlan` 校验，不包含绝对坐标；<br>2. 0 个虚构位号/网络名（100% 校验存在于 `board_context.json`）；<br>3. 100% 显式回应全部 `P0`/`P1` 约束；<br>4. 正确支持单面优先及双面/多层板配置，记录 Token 与耗时。 | 尚未开始 | ⏳ 待开发（Step 4） |
+| **ACC-05** | **模块 4：确定性合法化施工**<br>（双面/多层 Legalizer + 写回 + 布线 + 铺铜） | `python -m src.engine --project <case.eprj3> --context board_context.json --plan layout_plan.json` | 1. 器件碰撞重叠数 = **0**，越出板框数 = **0**，侵犯安装孔/禁布区数 = **0**（支持 TOP/BOTTOM 双面独立占位 + THT 跨面占位）；<br>2. 锁边接插件朝向 100% 符合 `edge_locks`；去耦电容吸附距离满足阈值；<br>3. 成功通过 `PCB_PrimitiveComponent.modify` 写回真实 `.eprj3` 并执行自动布线与 GND 铺铜；所有写盘均作用于工作副本，不破坏源工程。 | 尚未开始 | ⏳ 待开发（Step 5） |
+| **ACC-06** | **模块 5：原生独立会话复验**<br>（保存关闭 → 重开 → 量化评估） | `python -m src.evaluator --project <out.eprj3> --constraints layout_constraints.json` | 1. 执行保存并 `--destroy` 原会话，随后**独立新开会话**读取 `PCB_Drc.checkDetailed()`、`getRatlines()`、`getNetLength()` 与 `PCB_PrimitiveVia.getAll()`；<br>2. 产出符合 `EvalReport` Schema 的 JSON 与 Markdown 报告（含 `reopened_in_fresh_session=true`、实测去耦距离、朝向校验与渲染截图）。 | 尚未开始 | ⏳ 待开发（Step 6） |
+| **ACC-07** | **端到端闭环迭代与 3 测试案例**<br>（`--max-iters 3` 自纠偏） | `python run_agent.py --project tests/fixtures/<case>/board.eprj3 --max-iters 3` | 1. 在 **3 个不同拓扑/层数的可运行测试工程**（Case 1 基础板、Case 2 USB+晶振板、Case 3 双面/多层板）上全流程跑通；<br>2. 满足 **DRC 错误数 = 0**、**未布通率 = 0%**（或在不支持布线的极端边界清晰给出降级诊断）、**P0 约束遵从率 ≥ 95%**；<br>3. 展示迭代回传报错后指标改善的可复现证据。 | 尚未开始 | ⏳ 待开发（Step 6） |
+| **ACC-08** | **多模型厂商兼容横评**<br>（赛事兼容性加分项） | 同一版本、同一测试案例依次执行 `--model gemini-flash / deepseek-chat / kimi-k2 / openai-gpt4o / glm-4-plus` | 1. 统一适配层支持 5 家厂商一键切换无代码改动；<br>2. 自动输出含模型名、厂商、Token、耗时、DRC、走线长、过孔数、遵从率的 `benchmark_summary.csv`；<br>3. 至少实测通过 ≥ 2 家（目标 3~5 家）真实厂商并留存运行日志。 | 尚未开始 | ⏳ 待开发（Step 6） |
+
+---
+
+## 二、可运行测试案例索引（对标赛事至少 3 案例要求）
+
+| 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Case 1** | `tests/fixtures/case_1_power_mcu/` | 2 层板 / 单面贴片优先 | 最小闭环：电源稳压 + MCU/LED，去耦吸附、自动布线、GND 铺铜与 DRC=0 | ⏳ Step 2 准备 |
+| **Case 2** | `tests/fixtures/case_2_usb_crystal/` | 2 层板 / 含板边接插件 | USB-C/排针锁边朝向、晶振紧耦合组、L2 Datasheet 条款溯源与 L3 显式降级 | ⏳ Step 2/3 准备 |
+| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 双面碰撞 Legalizer、THT 跨面避让、安装孔禁布区、多层地平面铺铜与差分优先级 | ⏳ Step 5/6 准备 |
+
+---
+
+## 三、里程碑验收变更记录
+
+- **2026-12-24（架构冻结 & Step 1）**：完成本机 `lceda-pro 4.1.128` 实测、赛事规则核查与多面板/全在线架构冻结；建立工程骨架、4 份核心契约 Pydantic 模型与 5 家模型配置模板。

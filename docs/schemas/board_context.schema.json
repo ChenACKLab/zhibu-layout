@@ -1,0 +1,836 @@
+{
+  "$defs": {
+    "BBoxMm": {
+      "additionalProperties": false,
+      "properties": {
+        "min_x": {
+          "title": "Min X",
+          "type": "number"
+        },
+        "min_y": {
+          "title": "Min Y",
+          "type": "number"
+        },
+        "max_x": {
+          "title": "Max X",
+          "type": "number"
+        },
+        "max_y": {
+          "title": "Max Y",
+          "type": "number"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "number"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min_x",
+        "min_y",
+        "max_x",
+        "max_y",
+        "width",
+        "height"
+      ],
+      "title": "BBoxMm",
+      "type": "object"
+    },
+    "BoardGeometry": {
+      "additionalProperties": false,
+      "properties": {
+        "outline_polygon_mm": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "minItems": 3,
+          "title": "Outline Polygon Mm",
+          "type": "array"
+        },
+        "bbox_mm": {
+          "$ref": "#/$defs/BBoxMm"
+        },
+        "mounting_holes": {
+          "items": {
+            "$ref": "#/$defs/MountingHole"
+          },
+          "title": "Mounting Holes",
+          "type": "array"
+        },
+        "keepout_regions": {
+          "items": {
+            "$ref": "#/$defs/KeepoutRegion"
+          },
+          "title": "Keepout Regions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "outline_polygon_mm",
+        "bbox_mm"
+      ],
+      "title": "BoardGeometry",
+      "type": "object"
+    },
+    "CanvasOriginMil": {
+      "additionalProperties": false,
+      "properties": {
+        "offset_x": {
+          "title": "Offset X",
+          "type": "number"
+        },
+        "offset_y": {
+          "title": "Offset Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "offset_x",
+        "offset_y"
+      ],
+      "title": "CanvasOriginMil",
+      "type": "object"
+    },
+    "ComponentInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "primitive_id": {
+          "title": "Primitive Id",
+          "type": "string"
+        },
+        "designator": {
+          "title": "Designator",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "lcsc_part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "立创编号 Cxxxx",
+          "title": "Lcsc Part"
+        },
+        "manufacturer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manufacturer"
+        },
+        "mpn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mpn"
+        },
+        "footprint": {
+          "title": "Footprint",
+          "type": "string"
+        },
+        "mount_type": {
+          "default": "UNKNOWN",
+          "enum": [
+            "SMD",
+            "THT",
+            "MIXED",
+            "UNKNOWN"
+          ],
+          "title": "Mount Type",
+          "type": "string"
+        },
+        "layer": {
+          "enum": [
+            "TOP",
+            "BOTTOM"
+          ],
+          "title": "Layer",
+          "type": "string"
+        },
+        "current_pose": {
+          "$ref": "#/$defs/PoseMm"
+        },
+        "body_size_mm": {
+          "$ref": "#/$defs/SizeMm"
+        },
+        "pins": {
+          "items": {
+            "$ref": "#/$defs/PinInfo"
+          },
+          "title": "Pins",
+          "type": "array"
+        },
+        "category_hint": {
+          "default": "OTHER",
+          "enum": [
+            "MCU",
+            "POWER_IC",
+            "INTERFACE_CONN",
+            "CRYSTAL",
+            "DECOUPLING_CAP",
+            "INDUCTOR",
+            "PASSIVE",
+            "LED_KEY",
+            "MOUNTING",
+            "OTHER"
+          ],
+          "title": "Category Hint",
+          "type": "string"
+        },
+        "is_edge_candidate": {
+          "default": false,
+          "title": "Is Edge Candidate",
+          "type": "boolean"
+        },
+        "locked": {
+          "default": false,
+          "title": "Locked",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "primitive_id",
+        "designator",
+        "name",
+        "footprint",
+        "layer",
+        "current_pose",
+        "body_size_mm"
+      ],
+      "title": "ComponentInfo",
+      "type": "object"
+    },
+    "DesignRules": {
+      "additionalProperties": false,
+      "properties": {
+        "rule_config_name": {
+          "title": "Rule Config Name",
+          "type": "string"
+        },
+        "min_clearance_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Min Clearance Mm",
+          "type": "number"
+        },
+        "min_trace_width_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Min Trace Width Mm",
+          "type": "number"
+        },
+        "min_via_drill_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Min Via Drill Mm",
+          "type": "number"
+        },
+        "min_via_diameter_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Min Via Diameter Mm",
+          "type": "number"
+        },
+        "net_classes": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Net Classes",
+          "type": "array"
+        },
+        "diff_pairs": {
+          "items": {
+            "$ref": "#/$defs/DiffPairSpec"
+          },
+          "title": "Diff Pairs",
+          "type": "array"
+        },
+        "equal_length_groups": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Equal Length Groups",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rule_config_name",
+        "min_clearance_mm",
+        "min_trace_width_mm",
+        "min_via_drill_mm",
+        "min_via_diameter_mm"
+      ],
+      "title": "DesignRules",
+      "type": "object"
+    },
+    "DiffPairSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "pos_net": {
+          "title": "Pos Net",
+          "type": "string"
+        },
+        "neg_net": {
+          "title": "Neg Net",
+          "type": "string"
+        },
+        "max_skew_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Skew Mm"
+        }
+      },
+      "required": [
+        "name",
+        "pos_net",
+        "neg_net"
+      ],
+      "title": "DiffPairSpec",
+      "type": "object"
+    },
+    "EdaMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "cli_version": {
+          "title": "Cli Version",
+          "type": "string"
+        },
+        "run_mode": {
+          "default": "ONLINE",
+          "enum": [
+            "ONLINE",
+            "HALF_OFFLINE",
+            "OFFLINE"
+          ],
+          "title": "Run Mode",
+          "type": "string"
+        },
+        "internal_unit": {
+          "const": "mm",
+          "default": "mm",
+          "title": "Internal Unit",
+          "type": "string"
+        },
+        "eda_data_unit": {
+          "const": "mil",
+          "default": "mil",
+          "title": "Eda Data Unit",
+          "type": "string"
+        },
+        "mil_to_mm": {
+          "default": 0.0254,
+          "title": "Mil To Mm",
+          "type": "number"
+        },
+        "canvas_origin_mil": {
+          "$ref": "#/$defs/CanvasOriginMil"
+        }
+      },
+      "required": [
+        "cli_version",
+        "canvas_origin_mil"
+      ],
+      "title": "EdaMeta",
+      "type": "object"
+    },
+    "KeepoutRegion": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "layer": {
+          "title": "Layer",
+          "type": "string"
+        },
+        "rule_type": {
+          "title": "Rule Type",
+          "type": "string"
+        },
+        "polygon_mm": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "minItems": 3,
+          "title": "Polygon Mm",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "layer",
+        "rule_type",
+        "polygon_mm"
+      ],
+      "title": "KeepoutRegion",
+      "type": "object"
+    },
+    "MountingHole": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "x_mm": {
+          "title": "X Mm",
+          "type": "number"
+        },
+        "y_mm": {
+          "title": "Y Mm",
+          "type": "number"
+        },
+        "drill_diameter_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Drill Diameter Mm",
+          "type": "number"
+        },
+        "keepout_radius_mm": {
+          "exclusiveMinimum": 0,
+          "title": "Keepout Radius Mm",
+          "type": "number"
+        },
+        "net": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Net"
+        }
+      },
+      "required": [
+        "id",
+        "x_mm",
+        "y_mm",
+        "drill_diameter_mm",
+        "keepout_radius_mm"
+      ],
+      "title": "MountingHole",
+      "type": "object"
+    },
+    "NetInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "net_type": {
+          "default": "SIGNAL",
+          "enum": [
+            "POWER",
+            "GROUND",
+            "CLOCK",
+            "DIFF",
+            "ANALOG",
+            "SIGNAL"
+          ],
+          "title": "Net Type",
+          "type": "string"
+        },
+        "pin_refs": {
+          "description": "Designator.PadNumber",
+          "items": {
+            "type": "string"
+          },
+          "title": "Pin Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "NetInfo",
+      "type": "object"
+    },
+    "PinInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "pad_number": {
+          "title": "Pad Number",
+          "type": "string"
+        },
+        "pin_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pin Name"
+        },
+        "net": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Net"
+        },
+        "rel_x_mm": {
+          "title": "Rel X Mm",
+          "type": "number"
+        },
+        "rel_y_mm": {
+          "title": "Rel Y Mm",
+          "type": "number"
+        },
+        "abs_x_mm": {
+          "title": "Abs X Mm",
+          "type": "number"
+        },
+        "abs_y_mm": {
+          "title": "Abs Y Mm",
+          "type": "number"
+        },
+        "is_through_hole": {
+          "default": false,
+          "title": "Is Through Hole",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pad_number",
+        "rel_x_mm",
+        "rel_y_mm",
+        "abs_x_mm",
+        "abs_y_mm"
+      ],
+      "title": "PinInfo",
+      "type": "object"
+    },
+    "PoseMm": {
+      "additionalProperties": false,
+      "properties": {
+        "x_mm": {
+          "title": "X Mm",
+          "type": "number"
+        },
+        "y_mm": {
+          "title": "Y Mm",
+          "type": "number"
+        },
+        "rotation_deg": {
+          "title": "Rotation Deg",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x_mm",
+        "y_mm",
+        "rotation_deg"
+      ],
+      "title": "PoseMm",
+      "type": "object"
+    },
+    "ProjectMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "project_path": {
+          "title": "Project Path",
+          "type": "string"
+        },
+        "project_uuid": {
+          "title": "Project Uuid",
+          "type": "string"
+        },
+        "board_name": {
+          "title": "Board Name",
+          "type": "string"
+        },
+        "pcb_uuid": {
+          "title": "Pcb Uuid",
+          "type": "string"
+        },
+        "parsed_at": {
+          "format": "date-time",
+          "title": "Parsed At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "project_path",
+        "project_uuid",
+        "board_name",
+        "pcb_uuid",
+        "parsed_at"
+      ],
+      "title": "ProjectMeta",
+      "type": "object"
+    },
+    "SchematicCluster": {
+      "additionalProperties": false,
+      "properties": {
+        "cluster_id": {
+          "title": "Cluster Id",
+          "type": "string"
+        },
+        "sheet_name": {
+          "title": "Sheet Name",
+          "type": "string"
+        },
+        "label_hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label Hint"
+        },
+        "designators": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Designators",
+          "type": "array"
+        },
+        "centroid_sch": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Centroid Sch",
+          "type": "array"
+        }
+      },
+      "required": [
+        "cluster_id",
+        "sheet_name",
+        "designators",
+        "centroid_sch"
+      ],
+      "title": "SchematicCluster",
+      "type": "object"
+    },
+    "SizeMm": {
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "number"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "number"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "title": "SizeMm",
+      "type": "object"
+    },
+    "StackupInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "copper_layer_count": {
+          "minimum": 1,
+          "title": "Copper Layer Count",
+          "type": "integer"
+        },
+        "layers": {
+          "items": {
+            "$ref": "#/$defs/StackupLayer"
+          },
+          "title": "Layers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "copper_layer_count"
+      ],
+      "title": "StackupInfo",
+      "type": "object"
+    },
+    "StackupLayer": {
+      "additionalProperties": false,
+      "properties": {
+        "layer_id": {
+          "title": "Layer Id",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "thickness_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thickness Mm"
+        }
+      },
+      "required": [
+        "layer_id",
+        "name",
+        "type"
+      ],
+      "title": "StackupLayer",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "project": {
+      "$ref": "#/$defs/ProjectMeta"
+    },
+    "eda_meta": {
+      "$ref": "#/$defs/EdaMeta"
+    },
+    "board": {
+      "$ref": "#/$defs/BoardGeometry"
+    },
+    "stackup": {
+      "$ref": "#/$defs/StackupInfo"
+    },
+    "design_rules": {
+      "$ref": "#/$defs/DesignRules"
+    },
+    "components": {
+      "items": {
+        "$ref": "#/$defs/ComponentInfo"
+      },
+      "title": "Components",
+      "type": "array"
+    },
+    "nets": {
+      "items": {
+        "$ref": "#/$defs/NetInfo"
+      },
+      "title": "Nets",
+      "type": "array"
+    },
+    "schematic_clusters": {
+      "items": {
+        "$ref": "#/$defs/SchematicCluster"
+      },
+      "title": "Schematic Clusters",
+      "type": "array"
+    }
+  },
+  "required": [
+    "project",
+    "eda_meta",
+    "board",
+    "stackup",
+    "design_rules",
+    "components",
+    "nets"
+  ],
+  "title": "BoardContext",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
