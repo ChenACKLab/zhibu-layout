@@ -86,7 +86,10 @@ def run_closed_loop(
     *,
     project_path: str | Path,
     model_preset: str | None = None,
-    planner_mode: Literal["llm", "rule-baseline"] = "llm",
+    planner_mode: Literal["llm", "agent-plan", "rule-baseline"] = "llm",
+    plan_file: str | Path | None = None,
+    agent_provider: ProviderName = "google",
+    agent_model_name: str = "gemini-agent-host",
     max_iters: int = 3,
     router_preference: Literal["builtin", "freerouting", "none"] = "builtin",
     route_timeout_sec: int = 90,
@@ -99,7 +102,11 @@ def run_closed_loop(
     t_total_start = time.perf_counter()
     ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     proj_stem = Path(project_path).stem
-    model_tag = (model_preset or "default") if planner_mode == "llm" else "rule-baseline"
+    model_tag = (
+        (model_preset or "default")
+        if planner_mode == "llm"
+        else (agent_model_name if planner_mode == "agent-plan" else "rule-baseline")
+    )
     run_id = f"{proj_stem}_{model_tag}_{ts_tag}"
 
     run_root = Path(out_dir).resolve() if out_dir else (REPO_ROOT / "runs" / run_id).resolve()
@@ -161,6 +168,21 @@ def run_closed_loop(
             model_name = plan_out.model
             p_tok, c_tok, t_tok = plan_out.prompt_tokens, plan_out.completion_tokens, plan_out.total_tokens
             llm_lat = plan_out.llm_latency_sec
+        elif planner_mode == "agent-plan":
+            from src.planner import validate_plan_semantics
+            from src.schemas import LayoutPlan
+
+            if not plan_file:
+                raise ValueError("--planner-mode agent-plan requires --plan-file <layout_plan.json>")
+            t_p0 = time.perf_counter()
+            plan = LayoutPlan.model_validate_json(Path(plan_file).read_text(encoding="utf-8"))
+            sem_errs = validate_plan_semantics(plan, context, constraints)
+            if sem_errs:
+                raise ValueError(f"Agent plan failed strict semantic validation: {sem_errs}")
+            provider = agent_provider
+            model_name = agent_model_name
+            p_tok = c_tok = t_tok = 0
+            llm_lat = round(time.perf_counter() - t_p0, 3)
         else:
             t_p0 = time.perf_counter()
             plan = build_rule_based_baseline_plan(context, constraints, iteration=it, previous_report=prev_report)
@@ -328,7 +350,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="zhibu-layout closed-loop PCB layout & routing AI Agent")
     parser.add_argument("--project", required=True, help="Input .eprj3 file or project folder")
     parser.add_argument("--model", default=None, help="Model preset from config/models.yaml (e.g. gemini-flash, deepseek-chat, kimi-k2, openai-gpt4o, glm-4-plus)")
-    parser.add_argument("--planner-mode", choices=["llm", "rule-baseline"], default="llm")
+    parser.add_argument("--planner-mode", choices=["llm", "agent-plan", "rule-baseline"], default="llm")
+    parser.add_argument("--plan-file", default=None, help="Path to externally authored layout_plan.json when --planner-mode agent-plan")
+    parser.add_argument("--agent-provider", choices=["google", "deepseek", "kimi", "openai", "glm"], default="google")
+    parser.add_argument("--agent-model", default="gemini-agent-host", help="Model label recorded in telemetry for --planner-mode agent-plan")
     parser.add_argument("--max-iters", type=int, default=3, help="Maximum closed-loop self-correction iterations (default: 3)")
     parser.add_argument("--router", choices=["builtin", "freerouting", "none"], default="builtin")
     parser.add_argument("--route-timeout", type=int, default=90, help="Autorouting timeout per iteration (sec)")
@@ -342,6 +367,9 @@ def main() -> None:
         project_path=args.project,
         model_preset=args.model,
         planner_mode=args.planner_mode,
+        plan_file=args.plan_file,
+        agent_provider=args.agent_provider,
+        agent_model_name=args.agent_model,
         max_iters=args.max_iters,
         router_preference=args.router,
         route_timeout_sec=args.route_timeout,

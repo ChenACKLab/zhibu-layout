@@ -1,0 +1,198 @@
+{
+  "schema_version": "1.0",
+  "iteration": 1,
+  "design_rationale": "Google Gemini 主程规划（Case 2 2L STM32F103C8T6 最小系统）：采用清晰西电源-中主控-北晶振-南复位-东SWD 十字工程分区；严格遵循 ST AN2586 将 C3/C4/C5 分散吸附到 VDD_1/VDD_2/VDD_3/VDDA 电源引脚，Y1+C6+C7 紧贴 OSC_IN/OUT 且远离 ME6211 电源岛；对 Y1 的 L3_FALLBACK 显式标记人工复核。",
+  "assembly_policy": {
+    "placement_mode": "SINGLE_SIDE_PREFERRED",
+    "primary_side": "TOP",
+    "side_overrides": []
+  },
+  "via_policy": {
+    "minimize_vias": true,
+    "max_vias_per_signal_net": 2,
+    "prefer_same_layer_short_nets": true,
+    "ground_pour_layers": ["TOP", "BOTTOM"]
+  },
+  "zones": [
+    {
+      "zone_id": "Z-PWR",
+      "name": "5V Input & ME6211 3.3V LDO",
+      "role": "POWER",
+      "board_region": "WEST",
+      "preferred_side": "TOP",
+      "designators": ["J1", "U2", "C1", "C2"],
+      "adjacent_zones": ["Z-MCU"],
+      "keep_away_from_zones": ["Z-XTAL"]
+    },
+    {
+      "zone_id": "Z-MCU",
+      "name": "STM32F103C8T6 Core & Multi-Pin Decoupling",
+      "role": "MCU_CORE",
+      "board_region": "CENTER",
+      "preferred_side": "TOP",
+      "designators": ["U1", "C3", "C4", "C5", "R1", "R2"],
+      "adjacent_zones": ["Z-PWR", "Z-XTAL", "Z-SWD", "Z-UI"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-XTAL",
+      "name": "16MHz HSE Crystal & Load Caps",
+      "role": "CLOCK",
+      "board_region": "NORTH",
+      "preferred_side": "TOP",
+      "designators": ["Y1", "C6", "C7"],
+      "adjacent_zones": ["Z-MCU"],
+      "keep_away_from_zones": ["Z-PWR"]
+    },
+    {
+      "zone_id": "Z-SWD",
+      "name": "SWD Debug Header",
+      "role": "INTERFACE",
+      "board_region": "EAST",
+      "preferred_side": "TOP",
+      "designators": ["J2"],
+      "adjacent_zones": ["Z-MCU"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-UI",
+      "name": "Reset Button & User LED",
+      "role": "MISC",
+      "board_region": "SOUTH",
+      "preferred_side": "TOP",
+      "designators": ["SW1", "LED1", "R3"],
+      "adjacent_zones": ["Z-MCU"],
+      "keep_away_from_zones": []
+    }
+  ],
+  "edge_locks": [
+    {
+      "designator": "J1",
+      "edge": "WEST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "5V 供电排针锁定西侧板边朝外，紧邻 ME6211 LDO"
+    },
+    {
+      "designator": "J2",
+      "edge": "EAST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "SWD 调试排针锁定东侧板边朝外，便于连接 ST-Link"
+    },
+    {
+      "designator": "SW1",
+      "edge": "SOUTH",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "复位轻触按键靠南侧板边放置便于手按"
+    }
+  ],
+  "decoupling_pairings": [
+    {
+      "capacitor_designator": "C1",
+      "target_ic_designator": "U2",
+      "target_power_net": "VIN",
+      "target_pin_numbers": ["1", "3"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C2",
+      "target_ic_designator": "U2",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["5"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C3",
+      "target_ic_designator": "U1",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["9", "1"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C4",
+      "target_ic_designator": "U1",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["24", "36"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C5",
+      "target_ic_designator": "U1",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["48", "36"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.0,
+      "priority": "P0"
+    }
+  ],
+  "proximity_groups": [
+    {
+      "group_id": "PG-HSE",
+      "anchor_designator": "U1",
+      "member_designators": ["Y1", "C6", "C7"],
+      "max_radius_mm": 5.5,
+      "same_side_required": true,
+      "reason": "ST AN2586 Section 3.1：16MHz 晶振与 22pF 负载电容紧贴 PD0/PD1 时钟引脚同面布置"
+    }
+  ],
+  "routing_priorities": [
+    {
+      "rank": 1,
+      "net_or_pair": "OSC_IN",
+      "kind": "CLOCK",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.2,
+      "avoid_vias": true,
+      "notes": "晶振输入同层最短直连"
+    },
+    {
+      "rank": 2,
+      "net_or_pair": "OSC_OUT",
+      "kind": "CLOCK",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.2,
+      "avoid_vias": true,
+      "notes": "晶振输出同层最短直连"
+    },
+    {
+      "rank": 3,
+      "net_or_pair": "3V3",
+      "kind": "POWER",
+      "preferred_layers": ["TOP", "BOTTOM"],
+      "min_width_mm": 0.4,
+      "avoid_vias": false,
+      "notes": "3.3V 主供电网络加粗走线"
+    }
+  ],
+  "constraint_responses": [
+    {"constraint_id": "C-001", "status": "HONORED", "action_taken": "C3/C4/C5 分别吸附到 U1 三组 VDD/VDDA 电源引脚"},
+    {"constraint_id": "C-002", "status": "HONORED", "action_taken": "Y1/C6/C7 通过 PG-HSE 紧耦合组同面贴靠 OSC_IN/OSC_OUT"},
+    {"constraint_id": "C-003", "status": "HONORED", "action_taken": "J1 锁西边、J2 锁东边、SW1 锁南边均朝外"},
+    {"constraint_id": "C-004", "status": "HONORED", "action_taken": "Legalizer 强制避让四角 4 颗 M3 安装孔禁布圆"},
+    {"constraint_id": "C-005", "status": "HONORED", "action_taken": "U2(ME6211) 与 C1/C2 构成紧凑西侧电源岛"},
+    {"constraint_id": "C-006", "status": "HONORED", "action_taken": "2 层中低密度板启用 SINGLE_SIDE_PREFERRED 全顶面贴片"},
+    {"constraint_id": "C-007", "status": "HONORED", "action_taken": "TOP/BOTTOM 双面 GND 实心铺铜"},
+    {"constraint_id": "C-008", "status": "HONORED", "action_taken": "十字分区解开飞线并开启低过孔偏好"},
+    {"constraint_id": "C-009", "status": "HONORED", "action_taken": "落实 ST AN2586 Section 2.1 (p.7) 多引脚 100nF 就近去耦"},
+    {"constraint_id": "C-010", "status": "HONORED", "action_taken": "落实 ST AN2586 Section 3.1 (p.13) 晶振远离电源岛且同面紧凑布置"},
+    {"constraint_id": "C-011", "status": "HONORED", "action_taken": "落实 Microne ME6211 Section 8 (p.9) CIN/COUT 紧贴 VIN/VOUT"},
+    {"constraint_id": "C-012", "status": "HONORED", "action_taken": "采纳开源 STM32F103 经典西电源-中主控-东SWD 分区"},
+    {"constraint_id": "C-013", "status": "DEFERRED_TO_HUMAN", "action_taken": "Y1(16MHz) 未命中本地 L2 晶振手册，按 L3 保守规则紧贴 MCU 并标注人工复核负载电容匹配"}
+  ]
+}

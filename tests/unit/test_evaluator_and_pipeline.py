@@ -112,3 +112,40 @@ def test_benchmark_csv_append_creates_headers_and_rows(tmp_path: Path) -> None:
     assert lines[0].split(",") == BENCHMARK_CSV_HEADERS
     assert "r1" in lines[1] and "google" in lines[1]
     assert "r2" in lines[2] and "deepseek" in lines[2]
+
+
+def test_agent_plan_rejects_coordinates_and_hallucinations_and_accepts_gemini_examples(tmp_path: Path) -> None:
+    import json
+    import pytest
+    from pydantic import ValidationError
+
+    from src.planner import validate_plan_semantics
+    from src.schemas import LayoutPlan
+
+    ctx = _make_sample_context(include_unknown_ic=True, copper_layers=2)
+    constraints = KnowledgeRetriever().retrieve(ctx)
+    baseline = build_rule_based_baseline_plan(ctx, constraints, iteration=1)
+
+    # 1. Illegal absolute coordinate in agent-plan JSON must be rejected
+    bad_coord = baseline.model_dump(mode="json")
+    bad_coord["zones"][0]["x_mm"] = 12.5
+    with pytest.raises(ValidationError):
+        LayoutPlan.model_validate_json(json.dumps(bad_coord))
+
+    # 2. Hallucinated designator in agent-plan JSON must be caught by semantic guard
+    bad_des = baseline.model_dump(mode="json")
+    bad_des["zones"][0]["designators"].append("U999")
+    parsed_bad = LayoutPlan.model_validate_json(json.dumps(bad_des))
+    errs = validate_plan_semantics(parsed_bad, ctx, constraints)
+    assert any("U999" in e for e in errs)
+
+    # 3. All shipped Google Gemini plans must pass strict zero-coordinate LayoutPlan schema validation
+    plan_dir = Path(__file__).resolve().parents[2] / "examples" / "gemini_plans"
+    plan_files = sorted(plan_dir.glob("case*_gemini_plan.json"))
+    assert len(plan_files) == 3
+    for pf in plan_files:
+        plan = LayoutPlan.model_validate_json(pf.read_text(encoding="utf-8"))
+        assert len(plan.zones) >= 3
+        assert len(plan.edge_locks) >= 2
+        assert len(plan.constraint_responses) >= 10
+

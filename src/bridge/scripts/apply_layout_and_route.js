@@ -192,6 +192,193 @@ if (tempKeepoutIds.length) {
   try { await eda.pcb_PrimitiveRegion.delete(tempKeepoutIds); } catch (_) {}
 }
 
+// 4.5 Transactional 45-degree serpentine length tuner for differential pairs (clears diff-pair skew DRC)
+const diffTuneResults = [];
+if (routerMode !== 'export_dsn' && routerMode !== 'none') {
+  try {
+    const dps = (await eda.pcb_Drc.getAllDifferentialPairs()) || [];
+    const targetSkewMil = 8.0; // strictly inside JLCEDA default 0.254mm (10 mil) tolerance
+    for (const dp of dps) {
+      const pNet = dp.positiveNet;
+      const nNet = dp.negativeNet;
+      if (!pNet || !nNet) continue;
+      const lenP = Number(await eda.pcb_Net.getNetLength(pNet) || 0);
+      const lenN = Number(await eda.pcb_Net.getNetLength(nNet) || 0);
+      const diffMil = Math.abs(lenP - lenN);
+      if (lenP <= 0 || lenN <= 0 || diffMil <= targetSkewMil) {
+        diffTuneResults.push({ pair: dp.name, tuned: false, skewBeforeMil: +diffMil.toFixed(2), reason: 'within_tolerance' });
+        continue;
+      }
+
+      const shortNet = lenP < lenN ? pNet : nNet;
+      const allLines = (await eda.pcb_PrimitiveLine.getAll()) || [];
+      // Collect axis-aligned (H or V) candidate segments on the shorter net, longest first
+      const cands = [];
+      for (const ln of allLines) {
+        if ((ln.getState_Net ? ln.getState_Net() : '') !== shortNet) continue;
+        const x1 = ln.getState_StartX();
+        const y1 = ln.getState_StartY();
+        const x2 = ln.getState_EndX();
+        const y2 = ln.getState_EndY();
+        const dx = Math.abs(x2 - x1);
+        const dy = Math.abs(y2 - y1);
+        const segLen = Math.hypot(dx, dy);
+        if (segLen < 45) continue;
+        if (dy < 0.5 || dx < 0.5) {
+          cands.push({
+            id: ln.getState_PrimitiveId(),
+            layer: ln.getState_Layer(),
+            width: ln.getState_LineWidth(),
+            isHoriz: dy < 0.5,
+            x1, y1, x2, y2, segLen,
+          });
+        }
+      }
+      cands.sort((a, b) => b.segLen - a.segLen);
+
+      let baselineDrc = null;
+      try { baselineDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true }); } catch (_) {}
+      const baseClearanceErrs = (baselineDrc?.violations || []).filter((v) => v.errorType !== 'Differential Pair Error').length;
+
+      let tunedSuccess = false;
+      const chamfer = 5.0; // mil
+      const minStepW = 24.0; // compact mil per bump so amplitude H stays small
+
+      // Temporarily remove existing pours so meander DRC checks real tracks/pads cleanly;
+      // Step 5 will rebuild clean GND pours around the finalized serpentine traces.
+      const preTunePours = (await eda.pcb_PrimitivePour.getAll()) || [];
+      if (preTunePours.length) {
+        try { await eda.pcb_PrimitivePour.delete(preTunePours.map((p) => p.getState_PrimitiveId()).filter(Boolean)); } catch (_) {}
+      }
+
+      for (const seg of cands.slice(0, 5)) {
+        if (tunedSuccess) break;
+        const usable = seg.segLen - 20.0;
+        const maxBumps = Math.min(8, Math.floor(usable / minStepW));
+        if (maxBumps < 1) continue;
+
+        const bumpCounts = [...new Set([maxBumps, Math.max(1, Math.floor(maxBumps * 0.65)), Math.max(1, Math.floor(maxBumps / 2)), 2, 1])].filter((b) => b >= 1 && b <= maxBumps);
+
+        for (const numBumps of bumpCounts) {
+          if (tunedSuccess) break;
+          const bumpW = Math.min(44.0, usable / numBumps);
+          const neededPerBump = diffMil / numBumps;
+          const H = (neededPerBump + 4.0 * (2.0 - Math.SQRT2) * chamfer) / 2.0;
+          if (H < 2.2 * chamfer || H > 140.0) continue;
+
+          const totalSpan = bumpW * numBumps;
+          const maxLead = Math.max(10.0, seg.segLen - totalSpan - 10.0);
+          const leadCandidates = [...new Set([
+            (seg.segLen - totalSpan) / 2.0,
+            10.0,
+            maxLead,
+          ])].filter((ld) => ld >= 8.0 && ld + totalSpan <= seg.segLen - 8.0);
+
+          for (const dir of [1, -1]) {
+            if (tunedSuccess) break;
+            for (const lead of leadCandidates) {
+              const cg = await eda.pcb_Document.beginCommandGroup(`zhibu-tune-${dp.name}`);
+              const gid = cg && cg.groupId ? cg.groupId : null;
+              let committed = false;
+              try {
+                await eda.pcb_PrimitiveLine.delete([seg.id]);
+                const pts = [];
+                if (seg.isHoriz) {
+                  const sgn = seg.x2 >= seg.x1 ? 1 : -1;
+                  const y0 = seg.y1;
+                  pts.push([seg.x1, y0]);
+                  for (let b = 0; b < numBumps; b++) {
+                    const bx0 = seg.x1 + sgn * (lead + b * bumpW);
+                    const bx1 = bx0 + sgn * bumpW;
+                    const c = chamfer;
+                    pts.push([bx0, y0]);
+                    pts.push([bx0 + sgn * c, y0 + dir * c]);
+                    pts.push([bx0 + sgn * c, y0 + dir * (H - c)]);
+                    pts.push([bx0 + sgn * (2 * c), y0 + dir * H]);
+                    pts.push([bx1 - sgn * (2 * c), y0 + dir * H]);
+                    pts.push([bx1 - sgn * c, y0 + dir * (H - c)]);
+                    pts.push([bx1 - sgn * c, y0 + dir * c]);
+                    pts.push([bx1, y0]);
+                  }
+                  pts.push([seg.x2, y0]);
+                } else {
+                  const sgn = seg.y2 >= seg.y1 ? 1 : -1;
+                  const x0 = seg.x1;
+                  pts.push([x0, seg.y1]);
+                  for (let b = 0; b < numBumps; b++) {
+                    const by0 = seg.y1 + sgn * (lead + b * bumpW);
+                    const by1 = by0 + sgn * bumpW;
+                    const c = chamfer;
+                    pts.push([x0, by0]);
+                    pts.push([x0 + dir * c, by0 + sgn * c]);
+                    pts.push([x0 + dir * (H - c), by0 + sgn * c]);
+                    pts.push([x0 + dir * H, by0 + sgn * (2 * c)]);
+                    pts.push([x0 + dir * H, by1 - sgn * (2 * c)]);
+                    pts.push([x0 + dir * (H - c), by1 - sgn * c]);
+                    pts.push([x0 + dir * c, by1 - sgn * c]);
+                    pts.push([x0, by1]);
+                  }
+                  pts.push([x0, seg.y2]);
+                }
+
+                for (let k = 0; k < pts.length - 1; k++) {
+                  const [ax, ay] = pts[k];
+                  const [bx, by] = pts[k + 1];
+                  if (Math.hypot(bx - ax, by - ay) < 0.2) continue;
+                  await eda.pcb_PrimitiveLine.create(shortNet, seg.layer, ax, ay, bx, by, seg.width, false);
+                }
+
+                // Commit BEFORE running DRC so checkDetailed inspects live committed geometry
+                if (gid) {
+                  await eda.pcb_Document.commitCommandGroup(gid);
+                  committed = true;
+                }
+
+                const newP = Number(await eda.pcb_Net.getNetLength(pNet) || 0);
+                const newN = Number(await eda.pcb_Net.getNetLength(nNet) || 0);
+                const newSkew = Math.abs(newP - newN);
+                const afterDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                const afterClrErrs = (afterDrc?.violations || []).filter((v) => v.errorType !== 'Differential Pair Error').length;
+                const afterDiffErrs = (afterDrc?.violations || []).filter((v) => v.errorType === 'Differential Pair Error').length;
+
+                if (afterClrErrs <= baseClearanceErrs && afterDiffErrs === 0 && newSkew <= targetSkewMil) {
+                  tunedSuccess = true;
+                  diffTuneResults.push({
+                    pair: dp.name,
+                    tuned: true,
+                    shortNet,
+                    bumps: numBumps,
+                    heightMil: +H.toFixed(1),
+                    dir,
+                    leadMil: +lead.toFixed(1),
+                    skewBeforeMil: +diffMil.toFixed(2),
+                    skewAfterMil: +newSkew.toFixed(2),
+                    afterClrErrs,
+                    afterDiffErrs,
+                  });
+                  break;
+                } else {
+                  await eda.pcb_Document.undoLastCommandGroup();
+                }
+              } catch (e) {
+                try {
+                  if (committed) await eda.pcb_Document.undoLastCommandGroup();
+                  else if (gid) await eda.pcb_Document.rollbackCommandGroup(gid);
+                } catch (_) {}
+              }
+            }
+          }
+        }
+      }
+      if (!tunedSuccess) {
+        diffTuneResults.push({ pair: dp.name, tuned: false, skewBeforeMil: +diffMil.toFixed(2), reason: 'no_clearance_free_meander_found' });
+      }
+    }
+  } catch (err) {
+    diffTuneResults.push({ error: String(err) });
+  }
+}
+
 // 5. Multi-layer GND copper pours (ensure every requested pour layer has a built GND copper pour)
 const pourResults = [];
 if (routerMode !== 'export_dsn' && pourPolygonMil && Array.isArray(pourPolygonMil) && pourPolygonMil.length >= 4) {
@@ -236,6 +423,7 @@ return {
   applyErrors,
   initialRatlines,
   routingInfo,
+  diffTuneResults,
   pourResults,
   saved: Boolean(saved),
 };
