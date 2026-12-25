@@ -21,13 +21,14 @@
 
 ---
 
-## 二、可运行测试案例索引（对标赛事至少 3 案例要求）
+## 二、可运行测试案例索引（已扩展至 4 个梯度真实 `.eprj3` 案例，超额对标赛事要求）
 
-| 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 实测结果（Google Gemini 主程规划） |
+| 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 实测结果（V2-M2b 终轮 `71f88fd` 独立新会话） |
 | :--- | :--- | :--- | :--- | :--- |
-| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、IPC+焊盘 `34 mil` 电源与 `_ZP_PWR_VBUS` 局域铺铜、去耦地孔与板周缝合地孔 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.000 mm`, **`220.96 mm` (-35.5%)**, 施工 **`64.95s` (2.68×)**, 遵从率 100%） |
-| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：Stage-1 锁死 `OSC_IN/OUT`、16MHz 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + 6 颗包地过孔围栏 + 4 颗 MCU 腹地地孔 + `_ZP_PWR_VIN` 局域铜皮、`J2` 竖直锁边、L2+L3 溯源 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`219.16 mm` (-40.1%)**, 施工 **`76.80s` (1.76×)**, 遵从率 100%） |
-| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、`INNER_2` `3V3` 20H 电源内电层 + `_ZP_PWR_VIN` 局域铜皮 + 15 颗 `SUTURE` 缝合地孔、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`231.34 mm` (-5.5%)**, 施工 **`50.32s`**, 19 过孔含 17 地孔, 遵从率 100%） |
+| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、IPC+焊盘 `34 mil` 电源与 `_ZP_PWR_VBUS` 局域铺铜、去耦地孔与丝印合法化 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.000 mm`, **`221.07 mm`**, **`61.61s`**, 丝印 `18` 项 0 碰撞/0 倒置, 去耦地孔最大 `1.93 mm`, 遵从率 100%） |
+| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：Stage-1 锁死 `OSC_IN/OUT`、16MHz 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + GND 围栏过孔 + MCU 腹地地孔 + `_ZP_PWR_VIN` 局域铜皮、L2+L3 溯源 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`219.29 mm`**, **`68.04s`**, 晶振距 `6.14 mm` / 底部跨线 **`0`** / 围栏 `9` 孔, 丝印 `23` 项 0/0, 遵从率 100%） |
+| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、`INNER_2` `3V3` 20H 电源内电层 + 底层镜像丝印 + 模拟区隔离、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`231.42 mm`**, **`48.52s`**, 19 过孔, 模拟隔离 `20.99 mm`, 丝印 `22` 项 0/0, 遵从率 100%） |
+| **Case 4** | `tests/fixtures/case_4_typec_fuse_power/` | 2 层板 / 高电流防护链 | USB-C + ST `USBLC6-2SC6` ESD/TVS + 1206 2A PTC 自恢复保险丝 (`C883135`) + AMS1117-3.3 + CH340C + 5V 辅助输出排针 `J3` + UART 排针 `J2`（15 器件）：有序防护链、≥2A `DIRECT_CONNECT` 双局域电源铜皮、过 ESD 差分调谐 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 **`0.000 mm`**, **`234.71 mm`**, **`50.35s`**, `VBUS`/`VBUS_PROT` `DIRECT_CONNECT` 局域铜皮, 丝印 `21` 项 0/0 含 `J2`/`J3` 脚位丝印, 遵从率 100%） |
 
 ---
 
@@ -51,4 +52,10 @@
   2. 扩展跨客户端遥测（`ProviderName` 新增 `anthropic`/`qwen`/`minimax`/`other`，`RunTelemetry` 与 `benchmark_summary.csv` 新增 `client` 列并支持旧表头无损升级）、修复 `LayoutPlan.power_routing_order` 默认 `None` 严格继承 `engineering_profile.yaml`、并补齐 V2 字段（`ordered_chains`/`power_delivery_plan`/`crystal_protections`/重复 `edge_locks`）语义护栏，同步导出全部 `docs/schemas/*.schema.json`；
   3. 新增 `zhibu-layout doctor | profile | prepare | validate-plan | build` 五个原子子命令（`src/cli.py` + `pyproject.toml` console script + `run_agent.py` 100% 向后兼容分发）；
   4. 封装并完成子代理 RED-GREEN 压力实测的通用多端 Skill 包（`.agents/skills/zhibu-layout/` + 逐字节同步的 `.claude/skills/zhibu-layout/` + `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/zhibu-layout.mdc`），覆盖 Codex / Claude Code / Antigravity / Cursor / WorkBuddy / Gemini CLI / Cline；
-  5. 重构 `apply_layout_and_route.js` 批量 GND 逃逸与统一过孔铺铜校验（Pass A 批量正交引脚轴直连 + Pass B/C 全板单次批量重建 + Pass D 未连通焊盘优先兜底），全量通过 **51/51 单元测试** 与 **3/3 `--fail-on-eval-fail` 原子 CLI 独立新会话原生 `DRC=0`** 实测（Case 1 `64.95s` [2.68× 提速]、Case 2 `76.80s` [1.76× 提速，`219.16 mm` 较 V1 -40.1%]、Case 3 `50.32s`，无残留会话与临时目录）。
+  5. 全量复验结果：**51/51 单元测试通过**；3/3 `--fail-on-eval-fail` 原子 CLI 独立新会话原生 `DRC=0`（Case 1 `64.95s` [2.68×]、Case 2 `76.80s` [1.76×]、Case 3 `50.32s`）。
+- **2026-12-25（V2-M2b — 硬件工程完整度：丝印合法化 + Case 4 高电流防护样板 + 模块 5 100% 物理几何审计与 DFM 计算书）**：
+  1. **B1 确定性丝印合法化器**（`397c088`，`src/engine/silkscreen.py` + `apply_layout_and_route.js`）：统一 `0.9 mm / 0.15 mm` 丝印字体、严格 `0°/90°` 正向朝向、Shapely 障碍避让（含底层 Layer 4 镜像丝印与双排排针防跨列）+ 布线后实时过孔/焊盘防碰撞自动晋升备选位、以及 THT 排针脚位功能丝印；
+  2. **B2 Case 4 高电流 Type-C + ESD/TVS + 1206 2A PTC 防护样板**（`8f842a6`，`tests/fixtures/case_4_typec_fuse_power/` + `examples/gemini_plans/case4_gemini_plan.json`）：调用立创真实在线元件库构建 `C2765186` + `C7519` (`USBLC6-2SC6`) + `C883135` (`BSMD1206-200-12V`) + `AMS1117-3.3` + `CH340C` + `J3`/`J2` 双排针工程，并修复 `board_parser.py` 保护器件分类优先级；
+  3. **B3 模块 5 100% 物理几何审计与《电气载流与 DFM 工程计算书》**（`b178c24` / `71f88fd`，`evaluate_board.js` + `board_evaluator.py` + `markdown_report.py` + `docs/schemas/eval_report.schema.json`）：全面消除声明式占位检查，新增按线长加权与分层铜厚的 IPC-2152 载流审计、晶振距 MCU / 底面跨线数 / GND 围栏过孔实测、去耦地孔距离实测与全板丝印碰撞/倒置审计并接入 `overall_pass` 门控；
+  4. **Windows 大板卡命令行防超长修复**（`48626f0`，`src/bridge/lceda_cli.py`）：`invoke_file` 对超过 12 KB 的 `--args` 自动安全内联至临时 `--code-file`，彻底规避 Windows `CreateProcess` 32 KB 上限（`WinError 206`）；
+  5. **全分支审查 + 终轮 4/4 全量实测验收**（`71f88fd`）：完成独立代码审查与全部 Critical/Important 问题 TDD 修复，**`65/65` 单元测试全绿**，全部 **4/4 真实 `.eprj3` 案例** 经 `prepare → validate-plan → build --fail-on-eval-fail` 独立新会话复验达成原生 **`DRC=0`**、**`0%` 未布通**、**`100%` 约束遵从**、**丝印 `0` 碰撞 / `0` 倒置**、Case 1 & Case 4 USB 差分均 **`0.000 mm`**、Case 2 晶振底面跨线 **`0`**，且 4 张 `preview.png` 均经人工视觉检查确认，无残留 CLI 会话与临时目录。
