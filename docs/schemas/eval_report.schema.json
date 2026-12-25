@@ -227,6 +227,17 @@
           ],
           "default": null,
           "title": "Avg Decoupling Distance Mm"
+        },
+        "engineering_metrics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhysicalEngineeringMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -278,6 +289,219 @@
         "constraints_pass"
       ],
       "title": "PassStatus",
+      "type": "object"
+    },
+    "PhysicalEngineeringMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "profile_name": {
+          "default": "standard_jlcpcb_1oz",
+          "title": "Profile Name",
+          "type": "string"
+        },
+        "copper_thickness_oz": {
+          "default": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Copper Thickness Oz",
+          "type": "number"
+        },
+        "temp_rise_c": {
+          "default": 10.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Temp Rise C",
+          "type": "number"
+        },
+        "silkscreen_checked_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Silkscreen Checked Count",
+          "type": "integer"
+        },
+        "silkscreen_collision_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Silkscreen Collision Count",
+          "type": "integer"
+        },
+        "silkscreen_upside_down_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Silkscreen Upside Down Count",
+          "type": "integer"
+        },
+        "crystal_mcu_distance_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Crystal Mcu Distance Mm"
+        },
+        "crystal_underneath_wire_crossings": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Crystal Underneath Wire Crossings"
+        },
+        "crystal_via_fence_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Crystal Via Fence Count"
+        },
+        "decoupling_gnd_via_avg_dist_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decoupling Gnd Via Avg Dist Mm"
+        },
+        "decoupling_gnd_via_max_dist_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decoupling Gnd Via Max Dist Mm"
+        },
+        "power_net_verifications": {
+          "items": {
+            "$ref": "#/$defs/PowerNetVerification"
+          },
+          "title": "Power Net Verifications",
+          "type": "array"
+        }
+      },
+      "title": "PhysicalEngineeringMetrics",
+      "type": "object"
+    },
+    "PowerNetVerification": {
+      "additionalProperties": false,
+      "properties": {
+        "net_name": {
+          "title": "Net Name",
+          "type": "string"
+        },
+        "expected_current_a": {
+          "minimum": 0.0,
+          "title": "Expected Current A",
+          "type": "number"
+        },
+        "copper_oz": {
+          "exclusiveMinimum": 0.0,
+          "title": "Copper Oz",
+          "type": "number"
+        },
+        "temp_rise_c": {
+          "exclusiveMinimum": 0.0,
+          "title": "Temp Rise C",
+          "type": "number"
+        },
+        "ipc_min_width_mm": {
+          "minimum": 0.0,
+          "title": "Ipc Min Width Mm",
+          "type": "number"
+        },
+        "min_pad_escape_mm": {
+          "minimum": 0.0,
+          "title": "Min Pad Escape Mm",
+          "type": "number"
+        },
+        "planned_trunk_width_mm": {
+          "minimum": 0.0,
+          "title": "Planned Trunk Width Mm",
+          "type": "number"
+        },
+        "planned_delivery_mode": {
+          "title": "Planned Delivery Mode",
+          "type": "string"
+        },
+        "planned_pad_connection": {
+          "title": "Planned Pad Connection",
+          "type": "string"
+        },
+        "measured_min_width_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Measured Min Width Mm"
+        },
+        "measured_max_width_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Measured Max Width Mm"
+        },
+        "has_local_power_pour": {
+          "default": false,
+          "title": "Has Local Power Pour",
+          "type": "boolean"
+        },
+        "has_inner_power_plane": {
+          "default": false,
+          "title": "Has Inner Power Plane",
+          "type": "boolean"
+        },
+        "ampacity_passed": {
+          "default": true,
+          "title": "Ampacity Passed",
+          "type": "boolean"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "net_name",
+        "expected_current_a",
+        "copper_oz",
+        "temp_rise_c",
+        "ipc_min_width_mm",
+        "min_pad_escape_mm",
+        "planned_trunk_width_mm",
+        "planned_delivery_mode",
+        "planned_pad_connection"
+      ],
+      "title": "PowerNetVerification",
       "type": "object"
     },
     "RunTelemetry": {

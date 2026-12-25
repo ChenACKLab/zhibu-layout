@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import shutil
 import sys
 import time
@@ -59,7 +60,7 @@ def _infer_provider_from_client(client: str, model: str) -> ProviderName:
         return "anthropic"
     if "gemini" in txt or "antigravity" in txt or "google" in txt:
         return "google"
-    if "gpt" in txt or "codex" in txt or "openai" in txt or "o3" in txt or "o4" in txt:
+    if "gpt" in txt or "codex" in txt or "openai" in txt or re.search(r"\bo[34]\b", txt):
         return "openai"
     if "deepseek" in txt:
         return "deepseek"
@@ -598,6 +599,7 @@ def run_build(
         telemetry=telemetry,
         initial_ratlines=exec_res.initial_ratlines,
         screenshot_out_path=preview_path,
+        profile=profile,
         headless=headless,
     )
 

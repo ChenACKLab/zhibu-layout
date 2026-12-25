@@ -257,6 +257,7 @@ def run_closed_loop(
             telemetry=telemetry,
             initial_ratlines=exec_res.initial_ratlines,
             screenshot_out_path=iter_dir / "preview.png",
+            profile=profile,
             headless=headless,
         )
 

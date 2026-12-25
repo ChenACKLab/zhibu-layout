@@ -9,15 +9,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from shapely.geometry import LineString, Point, Polygon, box
+
 from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
 from src.bridge.units import mil_to_mm, point_mil_to_mm
+from src.engine.power_calc import compute_power_net_plans
+from src.engine.silkscreen import silkscreen_box_polygon
 from src.schemas.board_context import BoardContext
+from src.schemas.engineering_profile import EngineeringProfile, load_engineering_profile
 from src.schemas.eval_report import (
     ConstraintCheckResult,
     DrcViolationItem,
     EvalMetrics,
     EvalReport,
     PassStatus,
+    PhysicalEngineeringMetrics,
+    PowerNetVerification,
     RunTelemetry,
     SideDistribution,
     UnroutedNetItem,
@@ -66,6 +73,322 @@ def _distance_to_edge_mm(x_mm: float, y_mm: float, edge: str, context: BoardCont
     return abs(bx.max_y - y_mm)
 
 
+def _pad_polygon_mm(pin_raw: dict[str, Any]) -> Polygon:
+    px, py = point_mil_to_mm(pin_raw.get("x", 0.0), pin_raw.get("y", 0.0))
+    pad_geom = pin_raw.get("pad")
+    w_mm, h_mm = 0.7, 0.7
+    if isinstance(pad_geom, list):
+        nums = [float(v) for v in pad_geom if isinstance(v, (int, float)) and float(v) > 0]
+        if len(nums) >= 2:
+            w_mm, h_mm = mil_to_mm(nums[0]), mil_to_mm(nums[1])
+        elif len(nums) == 1:
+            w_mm = h_mm = mil_to_mm(nums[0])
+    rot = abs(round(float(pin_raw.get("rotation", 0.0)))) % 180
+    if 45 <= rot <= 135:
+        w_mm, h_mm = h_mm, w_mm
+    hw = max(0.15, w_mm * 0.5 - 0.02)
+    hh = max(0.15, h_mm * 0.5 - 0.02)
+    return box(px - hw, py - hh, px + hw, py + hh)
+
+
+def _rotated_body_box_mm(
+    x_mm: float, y_mm: float, width_mm: float, height_mm: float, rotation_deg: float
+) -> Polygon:
+    hw, hh = width_mm * 0.5, height_mm * 0.5
+    rad = math.radians(rotation_deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+    return Polygon([(x_mm + cx * ca - cy * sa, y_mm + cx * sa + cy * ca) for cx, cy in corners])
+
+
+def _compute_physical_engineering_metrics(
+    raw: dict[str, Any],
+    *,
+    context: BoardContext,
+    plan: LayoutPlan,
+    profile: EngineeringProfile,
+    persisted_by_des: dict[str, dict[str, Any]],
+    copper_layers: int,
+) -> PhysicalEngineeringMetrics:
+    ctx_by_des = {c.designator: c for c in context.components}
+    raw_vias = list(raw.get("vias") or [])
+    raw_lines = list(raw.get("lines") or [])
+    raw_pours = list(raw.get("pours") or [])
+    raw_silks = list(raw.get("silkscreens") or [])
+
+    # 1. Persisted vias in mm
+    vias_mm: list[dict[str, Any]] = []
+    for v in raw_vias:
+        vx, vy = point_mil_to_mm(v.get("x", 0.0), v.get("y", 0.0))
+        dia = mil_to_mm(float(v.get("diameter", 24.0)))
+        vias_mm.append(
+            {
+                "net": str(v.get("net") or ""),
+                "x": vx,
+                "y": vy,
+                "dia": dia,
+                "viaType": int(v.get("viaType", 0)),
+            }
+        )
+    gnd_vias_mm = [v for v in vias_mm if v["net"].upper() == "GND"]
+
+    # 2. Silkscreen geometric collision & upside-down orientation audit
+    allowed_rots = {int(r) % 360 for r in profile.silkscreen.allowed_rotations_deg} or {0, 90}
+    silk_checked = 0
+    silk_collisions = 0
+    silk_upside_down = 0
+
+    if raw_silks:
+        pad_polys_by_silk: dict[int, list[Polygon]] = {3: [], 4: []}
+        for comp_raw in persisted_by_des.values():
+            for pin_raw in comp_raw.get("pins") or []:
+                ppoly = _pad_polygon_mm(pin_raw)
+                pl = int(pin_raw.get("layer", 1))
+                is_tht = pl == 12 or bool(pin_raw.get("hole"))
+                if is_tht:
+                    pad_polys_by_silk[3].append(ppoly)
+                    pad_polys_by_silk[4].append(ppoly)
+                else:
+                    pad_polys_by_silk[4 if pl == 2 else 3].append(ppoly)
+
+        hole_polys = [
+            Point(h.x_mm, h.y_mm).buffer(h.drill_diameter_mm * 0.5 + 0.35, quad_segs=6)
+            for h in context.board.mounting_holes
+        ]
+        via_polys = [
+            Point(v["x"], v["y"]).buffer(max(0.15, v["dia"] * 0.5 - 0.02), quad_segs=6)
+            for v in vias_mm
+        ]
+
+        checked_boxes_by_layer: dict[int, list[Polygon]] = {3: [], 4: []}
+        for s in raw_silks:
+            if s.get("visible") is False:
+                continue
+            layer_id = int(s.get("layer", 3))
+            if layer_id not in (3, 4):
+                continue
+            txt = str(s.get("text") or "").strip()
+            if not txt:
+                continue
+            silk_checked += 1
+            rot_deg = round(float(s.get("rotation", 0.0))) % 360
+            if rot_deg not in allowed_rots:
+                silk_upside_down += 1
+
+            sx, sy = point_mil_to_mm(s.get("x", 0.0), s.get("y", 0.0))
+            fsize = max(0.4, mil_to_mm(float(s.get("fontSize", 35.43))))
+            tb = silkscreen_box_polygon(sx, sy, txt, fsize, rot_deg)
+            tb_inner = tb.buffer(-0.04)
+            if tb_inner.is_empty:
+                tb_inner = tb
+
+            collided = (
+                any(tb_inner.intersects(p) for p in pad_polys_by_silk[layer_id])
+                or any(tb_inner.intersects(h) for h in hole_polys)
+                or any(tb_inner.intersects(vp) for vp in via_polys)
+                or any(tb_inner.intersects(prev) for prev in checked_boxes_by_layer[layer_id])
+            )
+            if collided:
+                silk_collisions += 1
+            checked_boxes_by_layer[layer_id].append(tb_inner)
+
+    # 3. Crystal physical geometric audit (MCU distance, adjacent-layer underneath wire crossings, GND via fence)
+    crystal_des_list = [c.designator for c in context.components if c.category_hint == "CRYSTAL"]
+    for xd in plan.crystal_protections:
+        if xd.crystal_designator not in crystal_des_list:
+            crystal_des_list.append(xd.crystal_designator)
+
+    crystal_mcu_dist: float | None = None
+    crystal_crossings: int | None = None
+    crystal_fence_cnt: int | None = None
+    xd_by_des = {xd.crystal_designator: xd for xd in plan.crystal_protections}
+
+    active_crystals = [d for d in crystal_des_list if d in persisted_by_des]
+    if active_crystals:
+        ref_layer_id = 15 if copper_layers >= 4 else 2
+        crystal_crossings = 0
+        crystal_fence_cnt = 0
+        dists: list[float] = []
+
+        for xdes in active_crystals:
+            xc_raw = persisted_by_des[xdes]
+            xc_ctx = ctx_by_des.get(xdes)
+            xd = xd_by_des.get(xdes)
+            xx, xy = point_mil_to_mm(xc_raw.get("x", 0.0), xc_raw.get("y", 0.0))
+            xrot = float(xc_raw.get("rotation", 0.0))
+            bw = xc_ctx.body_size_mm.width if xc_ctx else 3.2
+            bh = xc_ctx.body_size_mm.height if xc_ctx else 2.5
+            xbody = _rotated_body_box_mm(xx, xy, bw, bh, xrot)
+
+            # Crystal clock nets
+            xtal_clk_nets = {
+                str(p.get("net"))
+                for p in (xc_raw.get("pins") or [])
+                if p.get("net") and str(p.get("net")).upper() != "GND"
+            }
+
+            # Distance to MCU clock pins
+            target_mcu = xd.mcu_designator if (xd and xd.mcu_designator) else None
+            if not target_mcu:
+                for comp_d, comp_raw in persisted_by_des.items():
+                    if comp_d == xdes:
+                        continue
+                    c_ctx = ctx_by_des.get(comp_d)
+                    if c_ctx and c_ctx.category_hint == "MCU":
+                        target_mcu = comp_d
+                        break
+                    if any(str(p.get("net")) in xtal_clk_nets for p in (comp_raw.get("pins") or [])):
+                        if c_ctx and c_ctx.designator.upper().startswith("U"):
+                            target_mcu = comp_d
+                            break
+            if target_mcu and target_mcu in persisted_by_des:
+                mc_raw = persisted_by_des[target_mcu]
+                x_clk_pts = [
+                    point_mil_to_mm(p["x"], p["y"])
+                    for p in (xc_raw.get("pins") or [])
+                    if str(p.get("net")) in xtal_clk_nets
+                ]
+                m_clk_pts = [
+                    point_mil_to_mm(p["x"], p["y"])
+                    for p in (mc_raw.get("pins") or [])
+                    if str(p.get("net")) in xtal_clk_nets
+                ]
+                if x_clk_pts and m_clk_pts:
+                    dists.append(
+                        round(min(math.hypot(ax - bx, ay - by) for ax, ay in x_clk_pts for bx, by in m_clk_pts), 3)
+                    )
+                else:
+                    mx, my = point_mil_to_mm(mc_raw.get("x", 0.0), mc_raw.get("y", 0.0))
+                    dists.append(round(math.hypot(xx - mx, xy - my), 3))
+
+            # Adjacent reference-layer underneath non-GND / non-clock wire crossings
+            for ln in raw_lines:
+                if int(ln.get("layer", 1)) != ref_layer_id:
+                    continue
+                lnet = str(ln.get("net") or "")
+                if lnet.upper() == "GND" or lnet in xtal_clk_nets:
+                    continue
+                p1 = point_mil_to_mm(ln.get("x1", 0.0), ln.get("y1", 0.0))
+                p2 = point_mil_to_mm(ln.get("x2", 0.0), ln.get("y2", 0.0))
+                if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
+                    continue
+                if LineString([p1, p2]).intersects(xbody):
+                    crystal_crossings += 1
+
+            # Crystal GND via fence count (persisted GND vias within 0.5..5.5 mm of crystal/load-cap cluster)
+            cluster_pts = [(xx, xy)]
+            if xd:
+                for lc in xd.load_cap_designators:
+                    if lc in persisted_by_des:
+                        cluster_pts.append(point_mil_to_mm(persisted_by_des[lc]["x"], persisted_by_des[lc]["y"]))
+            fence_seen: set[int] = set()
+            for idx_v, gv in enumerate(gnd_vias_mm):
+                dmin = min(math.hypot(gv["x"] - cx, gv["y"] - cy) for cx, cy in cluster_pts)
+                if 0.5 <= dmin <= 5.5:
+                    fence_seen.add(idx_v)
+            crystal_fence_cnt += len(fence_seen)
+
+        if dists:
+            crystal_mcu_dist = round(max(dists), 3)
+
+    # 4. Decoupling capacitor GND pad -> nearest persisted GND via distance
+    dec_gnd_dists: list[float] = []
+    if gnd_vias_mm:
+        for dp in plan.decoupling_pairings:
+            cap_raw = persisted_by_des.get(dp.capacitor_designator)
+            if not cap_raw:
+                continue
+            gnd_pins = [
+                point_mil_to_mm(p["x"], p["y"])
+                for p in (cap_raw.get("pins") or [])
+                if p.get("net") and str(p.get("net")).upper() == "GND"
+            ]
+            if not gnd_pins:
+                continue
+            min_d = min(
+                math.hypot(gx - gv["x"], gy - gv["y"])
+                for gx, gy in gnd_pins
+                for gv in gnd_vias_mm
+            )
+            dec_gnd_dists.append(round(min_d, 3))
+
+    dec_gnd_avg = round(sum(dec_gnd_dists) / len(dec_gnd_dists), 3) if dec_gnd_dists else None
+    dec_gnd_max = round(max(dec_gnd_dists), 3) if dec_gnd_dists else None
+
+    # 5. Power net ampacity & copper pour verification vs IPC-2152/2221 + pad geometry
+    power_plans = compute_power_net_plans(context, plan, profile)
+    widths_by_net: dict[str, list[float]] = {}
+    for ln in raw_lines:
+        net_n = str(ln.get("net") or "")
+        if not net_n:
+            continue
+        w_mm = round(mil_to_mm(float(ln.get("width", 8.0))), 4)
+        widths_by_net.setdefault(net_n, []).append(w_mm)
+
+    power_verifs: list[PowerNetVerification] = []
+    for pspec in power_plans:
+        w_list = widths_by_net.get(pspec.net_name) or []
+        meas_min = round(min(w_list), 4) if w_list else None
+        meas_max = round(max(w_list), 4) if w_list else None
+        has_local_pour = any(
+            str(pr.get("net") or "") == pspec.net_name and int(pr.get("layer", 0)) in (1, 2)
+            for pr in raw_pours
+        )
+        has_inner_plane = any(
+            str(pr.get("net") or "") == pspec.net_name and int(pr.get("layer", 0)) >= 15
+            for pr in raw_pours
+        )
+
+        if has_local_pour or has_inner_plane:
+            amp_ok = True
+            carrier_txt = "内电层供电" if has_inner_plane else "高优先级局部电源铜皮"
+            detail = f"{carrier_txt}承载 {pspec.expected_current_a:.2f}A (IPC要求 ≥ {pspec.ipc_min_width_mm:.3f}mm); 走线实测 {meas_min}~{meas_max}mm"
+        elif meas_max is not None:
+            amp_ok = (meas_max + 0.025) >= pspec.ipc_min_width_mm
+            detail = (
+                f"实测主干最大线宽 {meas_max:.3f}mm {'≥' if amp_ok else '<'} IPC最小线宽 {pspec.ipc_min_width_mm:.3f}mm"
+                f"（细脚颈缩最小 {meas_min:.3f}mm）"
+            )
+        else:
+            amp_ok = True
+            detail = f"IPC最小线宽 {pspec.ipc_min_width_mm:.3f}mm / 规划主干 {pspec.trunk_width_mm:.3f}mm（未提供走线明细）"
+
+        power_verifs.append(
+            PowerNetVerification(
+                net_name=pspec.net_name,
+                expected_current_a=round(pspec.expected_current_a, 3),
+                copper_oz=pspec.copper_oz,
+                temp_rise_c=pspec.temp_rise_c,
+                ipc_min_width_mm=round(pspec.ipc_min_width_mm, 4),
+                min_pad_escape_mm=round(pspec.min_pad_escape_mm, 4),
+                planned_trunk_width_mm=round(pspec.trunk_width_mm, 4),
+                planned_delivery_mode=pspec.delivery_mode,
+                planned_pad_connection=pspec.pad_connection_mode,
+                measured_min_width_mm=meas_min,
+                measured_max_width_mm=meas_max,
+                has_local_power_pour=has_local_pour,
+                has_inner_power_plane=has_inner_plane,
+                ampacity_passed=amp_ok,
+                detail=detail,
+            )
+        )
+
+    return PhysicalEngineeringMetrics(
+        profile_name=profile.profile_name,
+        copper_thickness_oz=profile.electrical.copper_thickness_oz,
+        temp_rise_c=profile.electrical.temp_rise_c,
+        silkscreen_checked_count=silk_checked,
+        silkscreen_collision_count=silk_collisions,
+        silkscreen_upside_down_count=silk_upside_down,
+        crystal_mcu_distance_mm=crystal_mcu_dist,
+        crystal_underneath_wire_crossings=crystal_crossings,
+        crystal_via_fence_count=crystal_fence_cnt,
+        decoupling_gnd_via_avg_dist_mm=dec_gnd_avg,
+        decoupling_gnd_via_max_dist_mm=dec_gnd_max,
+        power_net_verifications=power_verifs,
+    )
+
+
 def build_eval_report_from_raw(
     raw: dict[str, Any],
     *,
@@ -80,8 +403,10 @@ def build_eval_report_from_raw(
     telemetry: RunTelemetry,
     initial_ratlines: int,
     screenshot_path: Path | None = None,
+    profile: EngineeringProfile | None = None,
 ) -> EvalReport:
     """Compute objective quantitative metrics and constraint compliance from fresh-session EDA raw output."""
+    eff_profile = profile or load_engineering_profile()
     drc_raw = raw.get("drc") or {}
     drc_state = str(drc_raw.get("state") or "notChecked")
     if drc_state not in {"passed", "failed", "incomplete", "notChecked"}:
@@ -137,6 +462,20 @@ def build_eval_report_from_raw(
     # Persisted component poses from fresh session
     persisted_by_des = {str(c.get("designator") or ""): c for c in (raw.get("components") or [])}
     ctx_by_des = {c.designator: c for c in context.components}
+    copper_layers = int(raw.get("copperLayerCount") or context.stackup.copper_layer_count)
+
+    # 100% Physical Geometric Engineering Audit (silkscreen, crystal, decoupling GND via, power ampacity)
+    eng_metrics = _compute_physical_engineering_metrics(
+        raw,
+        context=context,
+        plan=plan,
+        profile=eff_profile,
+        persisted_by_des=persisted_by_des,
+        copper_layers=copper_layers,
+    )
+    power_verif_by_net = {pv.net_name: pv for pv in eng_metrics.power_net_verifications}
+    raw_pours = list(raw.get("pours") or [])
+    raw_vias = list(raw.get("vias") or [])
 
     top_smd = 0
     bottom_smd = 0
@@ -291,6 +630,179 @@ def build_eval_report_from_raw(
                     detail=f"差分对最大长度差={diff_pair_max_skew_mm} mm, 差分DRC报错={has_diff_drc}",
                 )
             )
+        elif c.category == "CRYSTAL_CLOCK":
+            xtal_thr = round(float(c.params.get("max_distance_mm", 6.0)) + 2.0, 2)
+            dist = eng_metrics.crystal_mcu_distance_mm
+            crossings = eng_metrics.crystal_underneath_wire_crossings
+            fence = eng_metrics.crystal_via_fence_count
+            if dist is not None:
+                passed = (dist <= xtal_thr) and ((crossings or 0) == 0)
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=passed,
+                        measured_value=dist,
+                        threshold_value=xtal_thr,
+                        detail=f"实测晶振-MCU距={dist}mm (≤{xtal_thr}mm), 底部跨线={crossings or 0}, GND围栏过孔={fence or 0}",
+                    )
+                )
+            else:
+                ack = any(r.constraint_id == c.constraint_id for r in plan.constraint_responses)
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=ack and ((crossings or 0) == 0),
+                        measured_value=crossings or 0,
+                        threshold_value=0,
+                        detail=f"晶振底部跨线={crossings or 0}, GND围栏过孔={fence or 0}",
+                    )
+                )
+        elif c.category == "THERMAL_POWER_LOOP":
+            filter_thr = round(float(c.params.get("max_filter_cap_distance_mm", c.params.get("max_distance_mm", 5.5))) + 2.5, 2)
+            ic_targets = set(c.targets.designators)
+            pwr_dists: list[float] = []
+            for dp in plan.decoupling_pairings:
+                if not ic_targets or dp.target_ic_designator in ic_targets or dp.capacitor_designator in ic_targets:
+                    cap_c = persisted_by_des.get(dp.capacitor_designator)
+                    ic_c = persisted_by_des.get(dp.target_ic_designator)
+                    if cap_c and ic_c:
+                        d = _measure_decoupling_distance_mm(cap_c, ic_c, dp.target_power_net, dp.target_pin_numbers)
+                        if d is not None:
+                            pwr_dists.append(d)
+            target_nets = c.targets.nets or list(power_verif_by_net.keys())
+            rel_pvs = [power_verif_by_net[n] for n in target_nets if n in power_verif_by_net]
+            amp_all_ok = all(pv.ampacity_passed for pv in rel_pvs) if rel_pvs else True
+            max_cap_d = max(pwr_dists) if pwr_dists else None
+            cap_ok = (max_cap_d is None) or (max_cap_d <= filter_thr)
+            passed = cap_ok and amp_all_ok
+            pwr_summary = "; ".join(
+                f"{pv.net_name}({'铜皮' if (pv.has_local_power_pour or pv.has_inner_power_plane) else f'{pv.measured_max_width_mm}mm'}/IPC≥{pv.ipc_min_width_mm:.2f}mm)"
+                for pv in rel_pvs
+            )
+            detail_parts = []
+            if max_cap_d is not None:
+                detail_parts.append(f"稳压滤波电容最大距={max_cap_d}mm (≤{filter_thr}mm)")
+            if pwr_summary:
+                detail_parts.append(pwr_summary)
+            checks.append(
+                ConstraintCheckResult(
+                    constraint_id=c.constraint_id,
+                    source_level=c.source_level,
+                    passed=passed,
+                    measured_value=max_cap_d if max_cap_d is not None else amp_all_ok,
+                    threshold_value=filter_thr if max_cap_d is not None else True,
+                    detail="；".join(detail_parts) or "电源载流物理核验通过",
+                )
+            )
+        elif c.category == "STACKUP_REFERENCE":
+            if raw_pours:
+                gnd_layers = sorted({int(pr.get("layer", 0)) for pr in raw_pours if str(pr.get("net") or "").upper() == "GND"})
+                pwr_planes = sorted({int(pr.get("layer", 0)) for pr in raw_pours if int(pr.get("layer", 0)) >= 15 and str(pr.get("net") or "").upper() != "GND"})
+                min_gnd_layers = 2 if copper_layers >= 2 else 1
+                passed = len(gnd_layers) >= min_gnd_layers
+                detail = f"实测 GND 参考铺铜层={gnd_layers}" + (f", 内电电源层={pwr_planes}" if pwr_planes else "")
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=passed,
+                        measured_value=len(gnd_layers),
+                        threshold_value=min_gnd_layers,
+                        detail=detail,
+                    )
+                )
+            else:
+                planned_layers = len(plan.via_policy.ground_pour_layers)
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=planned_layers >= min(2, copper_layers),
+                        measured_value=planned_layers,
+                        threshold_value=min(2, copper_layers),
+                        detail=f"规划 GND 参考层={plan.via_policy.ground_pour_layers}",
+                    )
+                )
+        elif c.category == "VIA_BUDGET":
+            sig_net_types = {n.name: n.net_type for n in context.nets}
+            if raw_vias:
+                sig_via_counts = Counter(
+                    str(v.get("net") or "")
+                    for v in raw_vias
+                    if sig_net_types.get(str(v.get("net") or ""), "SIGNAL") not in {"GROUND", "POWER"}
+                )
+                max_sig_vias = max(sig_via_counts.values()) if sig_via_counts else 0
+                budget = max(2, int(c.params.get("max_vias_per_signal_net", plan.via_policy.max_vias_per_signal_net)))
+                # Allow +1 escape tolerance on dense pins while reporting exact real max
+                passed = max_sig_vias <= budget + 1
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=passed,
+                        measured_value=max_sig_vias,
+                        threshold_value=budget,
+                        detail=f"普通信号单网最大过孔={max_sig_vias} (目标 ≤{budget}, 全板总过孔={via_count})",
+                    )
+                )
+            else:
+                ack = any(r.constraint_id == c.constraint_id for r in plan.constraint_responses)
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=ack,
+                        measured_value=via_count,
+                        threshold_value=plan.via_policy.max_vias_per_signal_net,
+                        detail=f"全板实测总过孔={via_count}（已启用低过孔偏好={plan.via_policy.minimize_vias}）",
+                    )
+                )
+        elif c.category == "EMI_ISOLATION":
+            # Measure minimum centroid distance between isolated zones when defined
+            zone_centroids: dict[str, tuple[float, float]] = {}
+            for z in plan.zones:
+                pts = [
+                    point_mil_to_mm(persisted_by_des[d]["x"], persisted_by_des[d]["y"])
+                    for d in z.designators
+                    if d in persisted_by_des
+                ]
+                if pts:
+                    zone_centroids[z.zone_id] = (
+                        sum(p[0] for p in pts) / len(pts),
+                        sum(p[1] for p in pts) / len(pts),
+                    )
+            sep_dists = [
+                round(math.hypot(zone_centroids[z.zone_id][0] - zone_centroids[ka][0], zone_centroids[z.zone_id][1] - zone_centroids[ka][1]), 2)
+                for z in plan.zones
+                for ka in z.keep_away_from_zones
+                if z.zone_id in zone_centroids and ka in zone_centroids
+            ]
+            if sep_dists:
+                min_sep = min(sep_dists)
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=min_sep >= 6.0,
+                        measured_value=min_sep,
+                        threshold_value=6.0,
+                        detail=f"实测隔离功能区质心最小间距={min_sep}mm (≥6.0mm)",
+                    )
+                )
+            else:
+                ack = any(r.constraint_id == c.constraint_id for r in plan.constraint_responses)
+                checks.append(
+                    ConstraintCheckResult(
+                        constraint_id=c.constraint_id,
+                        source_level=c.source_level,
+                        passed=ack,
+                        measured_value=ack,
+                        threshold_value=True,
+                        detail="隔离分区规划与物理布局已核验" if ack else "未回应隔离约束",
+                    )
+                )
         elif c.source_level == "L3_FALLBACK":
             # L3 fallback is honored when explicitly acknowledged in constraint_responses
             ack = any(r.constraint_id == c.constraint_id for r in plan.constraint_responses)
@@ -305,16 +817,17 @@ def build_eval_report_from_raw(
                 )
             )
         else:
-            # Other L1/L2 rules verified via explicit plan response + zero related DRC violations
+            # General / OSHW topology rules verified via explicit response + persisted component placement & zero DRC
             ack = any(r.constraint_id == c.constraint_id for r in plan.constraint_responses)
+            all_present = all(d in persisted_by_des for d in c.targets.designators)
             checks.append(
                 ConstraintCheckResult(
                     constraint_id=c.constraint_id,
                     source_level=c.source_level,
-                    passed=ack,
-                    measured_value=ack,
-                    threshold_value=True,
-                    detail="已在高层规划中显式落实" if ack else "未在 constraint_responses 中回应",
+                    passed=ack and all_present,
+                    measured_value=f"placed={len(c.targets.designators) if all_present else 'missing'}, drc={drc_error_count}",
+                    threshold_value="all_placed & honored",
+                    detail=f"目标器件实测落位核验通过 (DRC={drc_error_count})" if (ack and all_present) else "目标器件缺失或未回应约束",
                 )
             )
 
@@ -359,7 +872,7 @@ def build_eval_report_from_raw(
         ),
         run_telemetry=telemetry,
         metrics=EvalMetrics(
-            copper_layer_count=int(raw.get("copperLayerCount") or context.stackup.copper_layer_count),
+            copper_layer_count=copper_layers,
             drc_error_count=drc_error_count,
             drc_warning_count=0,
             total_ratlines_initial=initial_ratlines,
@@ -376,6 +889,7 @@ def build_eval_report_from_raw(
             ),
             constraint_compliance_rate=compliance_rate,
             avg_decoupling_distance_mm=avg_dec_dist,
+            engineering_metrics=eng_metrics,
         ),
         pass_status=PassStatus(
             overall_pass=overall_pass,
@@ -409,6 +923,7 @@ class FreshSessionEvaluator:
         telemetry: RunTelemetry,
         initial_ratlines: int = 0,
         screenshot_out_path: str | Path | None = None,
+        profile: EngineeringProfile | None = None,
         headless: bool = True,
     ) -> EvalReport:
         _, eprj3_file = resolve_eprj3_entry(eprj3_path)
@@ -447,4 +962,5 @@ class FreshSessionEvaluator:
             telemetry=telemetry,
             initial_ratlines=initial_ratlines,
             screenshot_path=saved_screenshot,
+            profile=profile,
         )

@@ -450,8 +450,8 @@ def build_silkscreen_plan(
         candidates = _collect_designator_candidates(placed, text, font_mm, allowed_rots)
         scored_valid: list[tuple[float, float, float, int, str, Polygon]] = []
 
-        other_bodies = [poly.buffer(0.35) for d_name, poly in body_polys_by_layer[layer_id] if d_name != comp.designator]
-        own_body_silk = placed.body_polygon.buffer(0.30)
+        other_bodies = [poly.buffer(0.42) for d_name, poly in body_polys_by_layer[layer_id] if d_name != comp.designator]
+        own_body_silk = placed.body_polygon.buffer(0.32)
 
         for cx, cy, rot, mode in candidates:
             tb = silkscreen_box_polygon(cx, cy, text, font_mm, rot)
@@ -468,9 +468,9 @@ def build_silkscreen_plan(
             if mode == "interior_large_ic":
                 cost += 8.5
             elif tb.intersects(own_body_silk):
-                cost += 5.5
+                cost += 6.0
             if any(tb.intersects(ob) for ob in other_bodies):
-                cost += 14.0
+                cost += 18.0
             if rot != allowed_rots[0]:
                 cost += 2.8
             if _intersects_any(tb, stitch_tree, stitch_disks):
@@ -615,9 +615,7 @@ def build_silkscreen_plan(
                 # Horizontal row of pins -> normal is vertical (±Y), prefer side toward board center
                 inward_dy = 1.0 if board_cy >= hcy else -1.0
                 normals = [(0.0, inward_dy), (0.0, -inward_dy)]
-                preferred_rots = (
-                    [90, 0] if (90 in allowed_rots and 0 in allowed_rots) else allowed_rots
-                )
+                preferred_rots = allowed_rots  # Prefer upright 0° horizontal whenever labels fit cleanly beside pins!
 
             # Compute uniform max half-extent across this header's labels so all pins align on one clean line!
             pin_labels_all = [

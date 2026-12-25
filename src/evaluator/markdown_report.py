@@ -54,9 +54,74 @@ def render_eval_markdown(report: EvalReport) -> str:
         )
     lines.append("")
 
+    eng = m.engineering_metrics
+    if eng is not None:
+        lines.extend([
+            "## 四、电气载流与 DFM 工程计算书",
+            "",
+            f"> **工艺画像**：`{eng.profile_name}` | 外层铜厚 `{eng.copper_thickness_oz} oz` | 允许温升 `ΔT = {eng.temp_rise_c:.0f} °C`（IPC-2152 / 焊盘几何双重受限模型）",
+            "",
+        ])
+
+        if eng.power_net_verifications:
+            lines.extend([
+                "### 4.1 电源网络载流与铺铜实测核验",
+                "",
+                "| 网络 | 预期电流 | 铜厚 / 温升 | IPC 最小线宽 | 焊盘颈缩上限 | 规划主干 / 承载方式 | 焊盘连接模式 | 实测线宽 (min~max) | 铜皮 / 内电层 | 判定 |",
+                "| :--- | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: |",
+            ])
+            for pv in eng.power_net_verifications:
+                meas_str = (
+                    f"`{pv.measured_min_width_mm:.3f}~{pv.measured_max_width_mm:.3f} mm`"
+                    if (pv.measured_min_width_mm is not None and pv.measured_max_width_mm is not None)
+                    else "`N/A`"
+                )
+                pour_str = (
+                    "内电层" if pv.has_inner_power_plane
+                    else ("局部电源铜皮" if pv.has_local_power_pour else "走线主干")
+                )
+                icon = "✅" if pv.ampacity_passed else "❌"
+                lines.append(
+                    f"| `{pv.net_name}` | `{pv.expected_current_a:.2f} A` | `{pv.copper_oz} oz / {pv.temp_rise_c:.0f}°C` "
+                    f"| `{pv.ipc_min_width_mm:.3f} mm` | `{pv.min_pad_escape_mm:.3f} mm` "
+                    f"| `{pv.planned_trunk_width_mm:.3f} mm` ({pv.planned_delivery_mode}) "
+                    f"| `{pv.planned_pad_connection}` | {meas_str} | {pour_str} | {icon} |"
+                )
+            lines.append("")
+
+        lines.extend([
+            "### 4.2 丝印可制造性、去耦回流与晶振隔离实测",
+            "",
+            "| 物理 DFM 核验项 | 实测值 | 工程标准 | 判定 |",
+            "| :--- | :--- | :--- | :---: |",
+        ])
+        if eng.silkscreen_checked_count > 0:
+            lines.append(
+                f"| 丝印碰撞数（共检 `{eng.silkscreen_checked_count}` 项） | **`{eng.silkscreen_collision_count}`** | `0`（不压焊盘/过孔/安装孔/丝印互叠） | {'✅' if eng.silkscreen_collision_count == 0 else '❌'} |"
+            )
+            lines.append(
+                f"| 丝印倒置数（非 0°/90° 朝向） | **`{eng.silkscreen_upside_down_count}`** | `0`（严格正向可读） | {'✅' if eng.silkscreen_upside_down_count == 0 else '❌'} |"
+            )
+        else:
+            lines.append("| 丝印物理核验 | `N/A（未采集丝印图元）` | `0 碰撞 / 0 倒置` | — |")
+
+        if eng.decoupling_gnd_via_avg_dist_mm is not None:
+            dec_via_ok = (eng.decoupling_gnd_via_max_dist_mm or 0.0) <= 3.0
+            lines.append(
+                f"| 去耦电容 GND 焊盘→最近地过孔 | 平均 `{eng.decoupling_gnd_via_avg_dist_mm:.2f} mm` / 最大 `{eng.decoupling_gnd_via_max_dist_mm:.2f} mm` | 就近打地孔缩短回流 | {'✅' if dec_via_ok else '⚠️'} |"
+            )
+
+        if eng.crystal_underneath_wire_crossings is not None:
+            xtal_ok = eng.crystal_underneath_wire_crossings == 0
+            dist_txt = f"{eng.crystal_mcu_distance_mm:.2f} mm" if eng.crystal_mcu_distance_mm is not None else "N/A"
+            lines.append(
+                f"| 晶振防护（距MCU / 底部跨线 / GND围栏孔） | 距 `{dist_txt}` / 跨线 **`{eng.crystal_underneath_wire_crossings}`** / 围栏 `{eng.crystal_via_fence_count or 0}` 孔 | 底部跨线 `0` + 连续地参考 | {'✅' if xtal_ok else '❌'} |"
+            )
+        lines.append("")
+
     if report.drc_violations:
         lines.extend([
-            "## 四、原生 DRC 报错明细",
+            "## 五、原生 DRC 报错明细",
             "",
             "| 规则 | 类型 | 位置 (mm) | 对象 1 | 对象 2 | 间距 / 要求 (mm) |",
             "| :--- | :--- | :--- | :--- | :--- | :--- |",
@@ -68,7 +133,7 @@ def render_eval_markdown(report: EvalReport) -> str:
         lines.append("")
 
     if report.feedback_for_next_iter:
-        lines.extend(["## 五、回传下一轮规划器的纠偏建议", ""])
+        lines.extend(["## 六、回传下一轮规划器的纠偏建议", ""])
         for fb in report.feedback_for_next_iter:
             lines.append(f"- {fb}")
         lines.append("")

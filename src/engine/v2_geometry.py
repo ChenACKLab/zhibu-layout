@@ -390,8 +390,8 @@ def build_v2_geometry_bundle(
             base_ang = math.atan2(out_dy, out_dx)
 
             best_via: tuple[float, float] | None = None
-            max_dist = profile.routing_and_vias.decoupling_gnd_via_max_dist_mm
-            for r_off in (0.95, 1.15, 1.35):
+            max_dist = max(profile.routing_and_vias.decoupling_gnd_via_max_dist_mm, 2.05)
+            for r_off in (0.95, 1.15, 1.35, 1.65, 2.05):
                 if r_off > max_dist + 0.05:
                     continue
                 for k in range(16):

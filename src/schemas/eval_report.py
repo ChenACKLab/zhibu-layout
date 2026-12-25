@@ -59,6 +59,43 @@ class SideDistribution(BaseModel):
     primary_side_smd_ratio: float = Field(ge=0.0, le=1.0)
 
 
+class PowerNetVerification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    net_name: str
+    expected_current_a: float = Field(ge=0.0)
+    copper_oz: float = Field(gt=0.0)
+    temp_rise_c: float = Field(gt=0.0)
+    ipc_min_width_mm: float = Field(ge=0.0)
+    min_pad_escape_mm: float = Field(ge=0.0)
+    planned_trunk_width_mm: float = Field(ge=0.0)
+    planned_delivery_mode: str
+    planned_pad_connection: str
+    measured_min_width_mm: float | None = None
+    measured_max_width_mm: float | None = None
+    has_local_power_pour: bool = False
+    has_inner_power_plane: bool = False
+    ampacity_passed: bool = True
+    detail: str = ""
+
+
+class PhysicalEngineeringMetrics(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile_name: str = "standard_jlcpcb_1oz"
+    copper_thickness_oz: float = Field(default=1.0, gt=0.0)
+    temp_rise_c: float = Field(default=10.0, gt=0.0)
+    silkscreen_checked_count: int = Field(default=0, ge=0)
+    silkscreen_collision_count: int = Field(default=0, ge=0)
+    silkscreen_upside_down_count: int = Field(default=0, ge=0)
+    crystal_mcu_distance_mm: float | None = None
+    crystal_underneath_wire_crossings: int | None = None
+    crystal_via_fence_count: int | None = None
+    decoupling_gnd_via_avg_dist_mm: float | None = None
+    decoupling_gnd_via_max_dist_mm: float | None = None
+    power_net_verifications: list[PowerNetVerification] = Field(default_factory=list)
+
+
 class EvalMetrics(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,6 +111,7 @@ class EvalMetrics(BaseModel):
     side_distribution: SideDistribution
     constraint_compliance_rate: float = Field(ge=0.0, le=1.0)
     avg_decoupling_distance_mm: float | None = None
+    engineering_metrics: PhysicalEngineeringMetrics | None = None
 
 
 class PassStatus(BaseModel):
