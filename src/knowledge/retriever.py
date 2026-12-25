@@ -21,10 +21,12 @@ from src.schemas.layout_constraints import (
     SourceLevelCounts,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_RULES_PATH = REPO_ROOT / "rules" / "common_rules.yaml"
-DEFAULT_DATASHEET_DIR = REPO_ROOT / "knowledge_base" / "datasheets"
-DEFAULT_OSHW_INDEX = REPO_ROOT / "knowledge_base" / "oshw_cases" / "index.yaml"
+from src.paths import get_datasheet_dir, get_oshw_index_path, get_rules_path, get_zhibu_home
+
+REPO_ROOT = get_zhibu_home()
+DEFAULT_RULES_PATH = get_rules_path()
+DEFAULT_DATASHEET_DIR = get_datasheet_dir()
+DEFAULT_OSHW_INDEX = get_oshw_index_path()
 
 PDF_LAYOUT_KEYWORDS = (
     "layout guideline",
@@ -182,14 +184,14 @@ class KnowledgeRetriever:
     def __init__(
         self,
         *,
-        rules_path: Path = DEFAULT_RULES_PATH,
-        datasheet_dir: Path = DEFAULT_DATASHEET_DIR,
-        oshw_index_path: Path = DEFAULT_OSHW_INDEX,
+        rules_path: Path | None = None,
+        datasheet_dir: Path | None = None,
+        oshw_index_path: Path | None = None,
         online_plugins: list[OnlineKnowledgePlugin] | None = None,
     ) -> None:
-        self.rules_path = rules_path
-        self.datasheet_dir = datasheet_dir
-        self.oshw_index_path = oshw_index_path
+        self.rules_path = rules_path if rules_path is not None else get_rules_path()
+        self.datasheet_dir = datasheet_dir if datasheet_dir is not None else get_datasheet_dir()
+        self.oshw_index_path = oshw_index_path if oshw_index_path is not None else get_oshw_index_path()
         self.online_plugins = online_plugins or []
 
     def _load_l1_rules(self) -> list[dict[str, Any]]:

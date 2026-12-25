@@ -33,7 +33,9 @@ from src.schemas.board_context import (
     StackupLayer,
 )
 
-PARSE_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "parse_board.js"
+from src.paths import get_bridge_script_path
+
+PARSE_SCRIPT = get_bridge_script_path("parse_board.js")
 
 # Standard SMD package size lookup (length_mm, width_mm) as fallback when pad span is tight
 PACKAGE_SIZE_HINTS_MM: dict[str, tuple[float, float]] = {

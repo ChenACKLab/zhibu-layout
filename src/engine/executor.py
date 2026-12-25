@@ -27,8 +27,10 @@ from .legalizer import DeterministicLegalizer, LegalizedLayout
 from .power_calc import PowerNetPlan, compute_power_net_plans
 from .v2_geometry import V2GeometryBundle, build_v2_geometry_bundle
 
-APPLY_ROUTE_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "apply_layout_and_route.js"
-IMPORT_SES_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "import_ses_and_pour.js"
+from src.paths import get_bridge_script_path
+
+APPLY_ROUTE_SCRIPT = get_bridge_script_path("apply_layout_and_route.js")
+IMPORT_SES_SCRIPT = get_bridge_script_path("import_ses_and_pour.js")
 
 LAYER_NAME_TO_EDA_ID: dict[str, int] = {
     "TOP": 1,

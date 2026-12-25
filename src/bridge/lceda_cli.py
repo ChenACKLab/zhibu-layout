@@ -77,13 +77,148 @@ def resolve_eprj3_entry(project_path: str | Path) -> tuple[Path, Path]:
     )
 
 
-def discover_allowed_project_roots() -> list[Path]:
-    """Read JLCEDA Pro `APP_PROJECT_DIR` roots from local config.json."""
+@dataclass(frozen=True)
+class EdaDetectionResult:
+    found: bool
+    executable: str | None
+    distribution: str | None  # "lceda-pro" | "easyeda-pro"
+    edition: str | None       # "mainland" | "international"
+    product: str | None       # "JLCEDA Pro" | "EasyEDA Pro"
+    on_path: bool
+    source: str               # "explicit" | "env" | "path" | "default_install" | "missing"
+
+
+def parse_version_tuple(version_str: str) -> tuple[int, int, int] | None:
+    """Extract (major, minor, patch) semver tuple from a JLCEDA/EasyEDA version string."""
+    if not version_str:
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", version_str)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _infer_distribution(executable: str) -> tuple[str, str, str]:
+    low = Path(executable).name.lower()
+    if "easyeda" in low:
+        return ("easyeda-pro", "international", "EasyEDA Pro")
+    return ("lceda-pro", "mainland", "JLCEDA Pro")
+
+
+def _default_eda_candidate_paths() -> list[Path]:
+    """Known standard installation paths for lceda-pro (mainland) and easyeda-pro (international)."""
+    candidates: list[Path] = []
+    if os.name == "nt":
+        prog_files = [
+            Path(os.environ.get("ProgramFiles", "C:/Program Files")),
+            Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")),
+            Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "Programs",
+        ]
+        for base in prog_files:
+            candidates.append(base / "lceda-pro" / "lceda-pro.exe")
+            candidates.append(base / "easyeda-pro" / "easyeda-pro.exe")
+            candidates.append(base / "JLCEDA Pro" / "lceda-pro.exe")
+            candidates.append(base / "EasyEDA Pro" / "easyeda-pro.exe")
+    else:
+        # macOS & Linux standard locations
+        candidates.extend(
+            [
+                Path("/Applications/JLCEDA Pro.app/Contents/MacOS/lceda-pro"),
+                Path("/Applications/EasyEDA Pro.app/Contents/MacOS/easyeda-pro"),
+                Path("/opt/lceda-pro/lceda-pro"),
+                Path("/opt/easyeda-pro/easyeda-pro"),
+                Path("/usr/local/bin/lceda-pro"),
+                Path("/usr/local/bin/easyeda-pro"),
+            ]
+        )
+    return candidates
+
+
+def detect_eda_executable(
+    explicit: str | None = None,
+    *,
+    candidate_paths: list[Path] | None = None,
+) -> EdaDetectionResult:
+    """Auto-detect JLCEDA Pro (`lceda-pro`) or EasyEDA Pro (`easyeda-pro`) desktop CLI."""
+    if explicit:
+        resolved = shutil.which(explicit) or explicit
+        dist, edition, product = _infer_distribution(resolved)
+        on_path = shutil.which(explicit) is not None
+        exists = on_path or Path(resolved).is_file()
+        return EdaDetectionResult(
+            found=exists,
+            executable=resolved if exists else explicit,
+            distribution=dist,
+            edition=edition,
+            product=product,
+            on_path=on_path,
+            source="explicit" if exists else "missing",
+        )
+
+    for env_key in ("LCEDA_PRO_BIN", "EASYEDA_PRO_BIN"):
+        env_val = os.environ.get(env_key, "").strip()
+        if not env_val:
+            continue
+        resolved = shutil.which(env_val) or env_val
+        if Path(resolved).is_file() or shutil.which(env_val):
+            dist, edition, product = _infer_distribution(resolved)
+            return EdaDetectionResult(
+                found=True,
+                executable=resolved,
+                distribution=dist,
+                edition=edition,
+                product=product,
+                on_path=shutil.which(env_val) is not None,
+                source="env",
+            )
+
+    for cmd_name in ("lceda-pro", "easyeda-pro"):
+        which_path = shutil.which(cmd_name)
+        if which_path:
+            dist, edition, product = _infer_distribution(which_path)
+            return EdaDetectionResult(
+                found=True,
+                executable=which_path,
+                distribution=dist,
+                edition=edition,
+                product=product,
+                on_path=True,
+                source="path",
+            )
+
+    paths_to_check = _default_eda_candidate_paths() if candidate_paths is None else candidate_paths
+    for cand in paths_to_check:
+        if cand.is_file():
+            dist, edition, product = _infer_distribution(str(cand))
+            return EdaDetectionResult(
+                found=True,
+                executable=str(cand),
+                distribution=dist,
+                edition=edition,
+                product=product,
+                on_path=False,
+                source="default_install",
+            )
+
+    return EdaDetectionResult(
+        found=False,
+        executable=None,
+        distribution=None,
+        edition=None,
+        product=None,
+        on_path=False,
+        source="missing",
+    )
+
+
+def discover_allowed_project_roots(edition: str | None = None) -> list[Path]:
+    """Read JLCEDA Pro / EasyEDA Pro `APP_PROJECT_DIR` roots from local config.json."""
     roots: list[Path] = []
-    config_candidates = [
-        Path.home() / "Documents" / "LCEDA-Pro" / "config.json",
-        Path.home() / "Documents" / "EasyEDA-Pro" / "config.json",
-    ]
+    mainland_cfg = Path.home() / "Documents" / "LCEDA-Pro" / "config.json"
+    intl_cfg = Path.home() / "Documents" / "EasyEDA-Pro" / "config.json"
+    config_candidates = (
+        [intl_cfg, mainland_cfg] if edition == "international" else [mainland_cfg, intl_cfg]
+    )
     for cfg_path in config_candidates:
         if cfg_path.exists():
             try:
@@ -94,9 +229,20 @@ def discover_allowed_project_roots() -> list[Path]:
                         roots.append(d.resolve())
             except Exception:
                 pass
-    default_projects = (Path.home() / "Documents" / "LCEDA-Pro" / "projects").resolve()
-    if default_projects.exists() and default_projects not in roots:
-        roots.append(default_projects)
+    default_dirs = (
+        [
+            (Path.home() / "Documents" / "EasyEDA-Pro" / "projects").resolve(),
+            (Path.home() / "Documents" / "LCEDA-Pro" / "projects").resolve(),
+        ]
+        if edition == "international"
+        else [
+            (Path.home() / "Documents" / "LCEDA-Pro" / "projects").resolve(),
+            (Path.home() / "Documents" / "EasyEDA-Pro" / "projects").resolve(),
+        ]
+    )
+    for d in default_dirs:
+        if d.exists() and d not in roots:
+            roots.append(d)
     return roots
 
 
@@ -112,10 +258,11 @@ def is_under_any_root(path: Path, roots: list[Path]) -> bool:
 
 
 class LcedaCli:
-    """Drives `lceda-pro` over subprocess with strict JSON envelope checking."""
+    """Drives `lceda-pro` or `easyeda-pro` over subprocess with strict JSON envelope checking."""
 
     def __init__(self, executable: str | None = None) -> None:
-        self.executable = executable or os.environ.get("LCEDA_PRO_BIN") or "lceda-pro"
+        self.detection = detect_eda_executable(explicit=executable)
+        self.executable = self.detection.executable or executable or "lceda-pro"
         self._cached_version: str | None = None
 
     def _run_raw(self, args: list[str], timeout_sec: float = 60.0) -> subprocess.CompletedProcess[str]:
@@ -259,7 +406,7 @@ class LcedaCli:
         teardown, and finally cleaned up.
         """
         src_dir, src_eprj3 = resolve_eprj3_entry(project_path)
-        roots = discover_allowed_project_roots()
+        roots = discover_allowed_project_roots(edition=self.detection.edition)
         need_stage = force_stage_copy or not is_under_any_root(src_eprj3, roots)
 
         stage_parent: Path | None = None

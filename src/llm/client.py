@@ -20,8 +20,10 @@ import yaml
 from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MODELS_CONFIG = REPO_ROOT / "config" / "models.yaml"
+from src.paths import get_models_config_path, get_zhibu_home
+
+REPO_ROOT = get_zhibu_home()
+DEFAULT_MODELS_CONFIG = get_models_config_path()
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -79,10 +81,11 @@ class RawCompletionBackend(Protocol):
         ...
 
 
-def load_models_registry(config_path: Path = DEFAULT_MODELS_CONFIG) -> tuple[str, dict[str, ModelPreset]]:
+def load_models_registry(config_path: Path | None = None) -> tuple[str, dict[str, ModelPreset]]:
     """Load `config/models.yaml` and return `(default_preset_name, presets_by_name)`."""
-    load_dotenv(REPO_ROOT / ".env", override=False)
-    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    resolved_cfg = config_path if config_path is not None else get_models_config_path()
+    load_dotenv(get_zhibu_home() / ".env", override=False)
+    data = yaml.safe_load(resolved_cfg.read_text(encoding="utf-8"))
     defaults = data.get("defaults") or {}
     presets: dict[str, ModelPreset] = {}
     for name, entry in (data.get("models") or {}).items():

@@ -26,7 +26,9 @@ from src.schemas.eval_report import (
 from src.schemas.layout_constraints import LayoutConstraints
 from src.schemas.layout_plan import LayoutPlan
 
-EVAL_SCRIPT = Path(__file__).resolve().parents[1] / "bridge" / "scripts" / "evaluate_board.js"
+from src.paths import get_bridge_script_path
+
+EVAL_SCRIPT = get_bridge_script_path("evaluate_board.js")
 
 
 def _measure_decoupling_distance_mm(

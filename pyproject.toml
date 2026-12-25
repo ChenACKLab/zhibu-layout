@@ -27,9 +27,15 @@ dev = [
     "pytest>=8.3.0",
 ]
 
+[project.scripts]
+zhibu-layout = "src.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["src*"]
+
+[tool.setuptools.package-data]
+"src.bridge" = ["scripts/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

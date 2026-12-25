@@ -8,7 +8,9 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-DEFAULT_PROFILE_PATH = Path(__file__).resolve().parents[2] / "config" / "engineering_profile.yaml"
+from src.paths import get_default_profile_path
+
+DEFAULT_PROFILE_PATH = get_default_profile_path()
 
 
 class ElectricalProfile(BaseModel):
@@ -80,7 +82,7 @@ class EngineeringProfile(BaseModel):
 
 
 def load_engineering_profile(path: str | Path | None = None) -> EngineeringProfile:
-    target = Path(path) if path else DEFAULT_PROFILE_PATH
+    target = Path(path) if path else get_default_profile_path()
     if not target.exists():
         return EngineeringProfile()
     raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
