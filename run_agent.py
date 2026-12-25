@@ -33,6 +33,16 @@ from src.planner import LayoutPlanner, build_rule_based_baseline_plan
 from src.schemas.engineering_profile import load_engineering_profile
 from src.schemas.eval_report import EvalReport, ProviderName, RunTelemetry
 
+VALID_PROVIDERS: set[str] = set(get_args(ProviderName))
+
+
+def _normalize_provider(raw: str | None) -> ProviderName:
+    val = (raw or "other").strip().lower()
+    if val in VALID_PROVIDERS:
+        return val  # type: ignore[return-value]
+    return "other"
+
+
 def _score_report_for_best_selection(report: EvalReport) -> tuple[int, int, int, float, int]:
     """Lower tuple is better: pass first, then fewer DRC, fewer unrouted, higher compliance, fewer vias."""
     m = report.metrics
@@ -129,7 +139,7 @@ def run_closed_loop(
         if planner_mode == "llm" and planner is not None:
             plan_out = planner.plan(context, constraints, iteration=it, previous_report=prev_report)
             plan = plan_out.plan
-            provider: ProviderName = plan_out.provider if plan_out.provider in {"google", "deepseek", "kimi", "openai", "glm"} else "google"  # type: ignore[assignment]
+            provider: ProviderName = _normalize_provider(plan_out.provider)
             model_name = plan_out.model
             p_tok, c_tok, t_tok = plan_out.prompt_tokens, plan_out.completion_tokens, plan_out.total_tokens
             llm_lat = plan_out.llm_latency_sec

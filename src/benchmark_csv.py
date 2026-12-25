@@ -40,22 +40,27 @@ def append_benchmark_csv(csv_path: Path, row: dict[str, object]) -> None:
     file_exists = csv_path.exists() and csv_path.stat().st_size > 0
 
     if file_exists:
+        existing_headers: list[str] = []
+        existing_rows: list[dict[str, str]] = []
+        needs_upgrade = False
         with open(csv_path, "r", encoding="utf-8", newline="") as f:
             reader = csv.DictReader(f)
             existing_headers = list(reader.fieldnames or [])
             if existing_headers != BENCHMARK_CSV_HEADERS:
+                needs_upgrade = True
                 existing_rows = list(reader)
-                merged_headers = list(BENCHMARK_CSV_HEADERS)
-                for extra_col in existing_headers:
-                    if extra_col and extra_col not in merged_headers:
-                        merged_headers.append(extra_col)
-                with open(csv_path, "w", encoding="utf-8", newline="") as wf:
-                    writer = csv.DictWriter(wf, fieldnames=merged_headers)
-                    writer.writeheader()
-                    for old_row in existing_rows:
-                        writer.writerow({k: old_row.get(k, "") for k in merged_headers})
-                    writer.writerow({k: row.get(k, "") for k in merged_headers})
-                return
+        if needs_upgrade:
+            merged_headers = list(BENCHMARK_CSV_HEADERS)
+            for extra_col in existing_headers:
+                if extra_col and extra_col not in merged_headers:
+                    merged_headers.append(extra_col)
+            with open(csv_path, "w", encoding="utf-8", newline="") as wf:
+                writer = csv.DictWriter(wf, fieldnames=merged_headers)
+                writer.writeheader()
+                for old_row in existing_rows:
+                    writer.writerow({k: old_row.get(k, "") for k in merged_headers})
+                writer.writerow({k: row.get(k, "") for k in merged_headers})
+            return
 
     with open(csv_path, "a", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=BENCHMARK_CSV_HEADERS)

@@ -1532,7 +1532,15 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
               if (v.obj2) postBadObjIds.add(v.obj2);
             }
           }
-          const postNonConnCount = (postDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+          const errBatchIdsA = new Set();
+          for (const ent of batchA) {
+            if (ent.segIds.some((id) => postBadObjIds.has(id))) {
+              for (const id of ent.segIds) errBatchIdsA.add(id);
+            }
+          }
+          const unattributedNonConnA = (postDrc?.violations || []).filter(
+            (v) => v.errorType !== 'No Connection' && !errBatchIdsA.has(v.obj1) && !errBatchIdsA.has(v.obj2)
+          ).length;
 
           const delIds = [];
           for (const ent of batchA) {
@@ -1542,7 +1550,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
               hasErr ||
               stillUnconn ||
               postNoConnCount >= beforeNoConnCount ||
-              (postNonConnCount > baseErrCount && postBadObjIds.size === 0)
+              unattributedNonConnA > baseErrCount
             ) {
               delIds.push(...ent.segIds);
             } else {
@@ -1657,7 +1665,15 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                     if (v.obj2) postBadObjIds.add(v.obj2);
                   }
                 }
-                const postNonConnCount = (postDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+                const errBatchIdsB = new Set();
+                for (const ent of survivors) {
+                  if (ent.segIds.some((id) => postBadObjIds.has(id))) {
+                    for (const id of ent.segIds) errBatchIdsB.add(id);
+                  }
+                }
+                const unattributedNonConnB = (postDrc?.violations || []).filter(
+                  (v) => v.errorType !== 'No Connection' && !errBatchIdsB.has(v.obj1) && !errBatchIdsB.has(v.obj2)
+                ).length;
 
                 const toDeletePost = [];
                 for (const ent of survivors) {
@@ -1671,7 +1687,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                   } else if (
                     stillUnconn ||
                     postNoConnCount >= beforeWaveNoConnCount ||
-                    (postNonConnCount > baseErrCount && postBadObjIds.size === 0)
+                    unattributedNonConnB > baseErrCount
                   ) {
                     // Do NOT ban key in drcFailedKeysByPad: a valid stub may merely be an MST partner of a nearby unrouted pad!
                     toDeletePost.push(...ent.segIds);
@@ -1793,7 +1809,16 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                     if (v.obj2) postBadObjIds.add(v.obj2);
                   }
                 }
-                const postNonConnCount = (postDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+                const errBatchIdsC = new Set();
+                for (const ent of survivors) {
+                  if (postBadObjIds.has(ent.vid) || postBadObjIds.has(ent.lid)) {
+                    errBatchIdsC.add(ent.vid);
+                    errBatchIdsC.add(ent.lid);
+                  }
+                }
+                const unattributedNonConnC = (postDrc?.violations || []).filter(
+                  (v) => v.errorType !== 'No Connection' && !errBatchIdsC.has(v.obj1) && !errBatchIdsC.has(v.obj2)
+                ).length;
 
                 const delLinesPost = [];
                 const delViasPost = [];
@@ -1810,7 +1835,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                   } else if (
                     stillUnconn ||
                     postNoConnCount >= beforeWaveNoConnCount ||
-                    (postNonConnCount > baseErrCount && postBadObjIds.size === 0)
+                    unattributedNonConnC > baseErrCount
                   ) {
                     delLinesPost.push(ent.lid);
                     delViasPost.push(ent.vid);

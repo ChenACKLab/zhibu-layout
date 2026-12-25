@@ -191,7 +191,8 @@ def run_profile(*, init_dest: str | Path | None = None, profile_path: str | Path
         dest = Path(init_dest).resolve()
         dest.parent.mkdir(parents=True, exist_ok=True)
         if src_path.is_file():
-            shutil.copy2(src_path, dest)
+            if src_path.resolve() != dest:
+                shutil.copy2(src_path, dest)
         else:
             dest.write_text(
                 yaml.safe_dump(profile.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
@@ -272,9 +273,9 @@ def render_prepare_summary(
     omitted_passives: list[str] = []
     if len(display_comps) > 60:
         priority_comps = [
-            c for c in display_comps if c.category_hint not in {"PASSIVE_OTHER", "LED_KEY"}
+            c for c in display_comps if c.category_hint not in {"PASSIVE", "LED_KEY", "OTHER"}
         ]
-        other_comps = [c for c in display_comps if c.category_hint in {"PASSIVE_OTHER", "LED_KEY"}]
+        other_comps = [c for c in display_comps if c.category_hint in {"PASSIVE", "LED_KEY", "OTHER"}]
         display_comps = priority_comps + other_comps[: max(0, 60 - len(priority_comps))]
         omitted_passives = [c.designator for c in other_comps[max(0, 60 - len(priority_comps)) :]]
 
@@ -410,7 +411,7 @@ def run_validate_plan(
     semantic_errors: list[str] = []
 
     try:
-        context = BoardContext.model_validate_json(Path(context_path).read_text(encoding="utf-8"))
+        context = BoardContext.model_validate_json(Path(context_path).read_text(encoding="utf-8-sig"))
     except Exception as exc:
         schema_errors.append(f"Failed to load board_context.json: {exc}")
         return {
@@ -422,7 +423,7 @@ def run_validate_plan(
         }
 
     try:
-        constraints = LayoutConstraints.model_validate_json(Path(constraints_path).read_text(encoding="utf-8"))
+        constraints = LayoutConstraints.model_validate_json(Path(constraints_path).read_text(encoding="utf-8-sig"))
     except Exception as exc:
         schema_errors.append(f"Failed to load layout_constraints.json: {exc}")
         return {
@@ -434,9 +435,9 @@ def run_validate_plan(
         }
 
     try:
-        raw_text = Path(plan_path).read_text(encoding="utf-8")
-    except OSError as exc:
-        schema_errors.append(f"Cannot read plan file: {exc}")
+        raw_text = Path(plan_path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        schema_errors.append(f"Cannot read/decode plan file as UTF-8: {exc}")
         return {
             "ok": False,
             "exit_code": 2,
@@ -530,9 +531,9 @@ def run_build(
             "semantic_errors": val_res["semantic_errors"],
         }
 
-    context = BoardContext.model_validate_json(Path(context_path).read_text(encoding="utf-8"))
-    constraints = LayoutConstraints.model_validate_json(Path(constraints_path).read_text(encoding="utf-8"))
-    plan = LayoutPlan.model_validate_json(Path(plan_path).read_text(encoding="utf-8"))
+    context = BoardContext.model_validate_json(Path(context_path).read_text(encoding="utf-8-sig"))
+    constraints = LayoutConstraints.model_validate_json(Path(constraints_path).read_text(encoding="utf-8-sig"))
+    plan = LayoutPlan.model_validate_json(Path(plan_path).read_text(encoding="utf-8-sig"))
     profile = load_engineering_profile(profile_path)
     eff_iter = iteration if iteration is not None else plan.iteration
 
@@ -544,8 +545,11 @@ def run_build(
     out_root.mkdir(parents=True, exist_ok=True)
     out_proj_dir = out_root / "output_project"
 
-    # Snapshot the exact plan used for traceability
-    shutil.copy2(Path(plan_path), out_root / "layout_plan.json")
+    # Snapshot the exact plan used for traceability (guard against identical source/dest path)
+    plan_src = Path(plan_path).resolve()
+    plan_snap = (out_root / "layout_plan.json").resolve()
+    if plan_src != plan_snap:
+        shutil.copy2(plan_src, plan_snap)
 
     active_cli = cli or LcedaCli()
     engine = LayoutEngineExecutor(cli=active_cli, profile=profile)
