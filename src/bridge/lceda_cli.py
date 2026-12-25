@@ -438,7 +438,7 @@ for (let i = 0; i < 20; i++) {
   await eda.dmt_Project.waitForReady(undefined, 3000);
   const p = await eda.dmt_Project.getCurrentProjectInfo();
   if (p && p.uuid) return true;
-  await new Promise((r) => setTimeout(r, 400));
+  await new Promise((r) => setTimeout(r, 150));
 }
 return false;
 """,
@@ -476,7 +476,7 @@ return false;
                 self.close_session(session_info.session_id, destroy=True)
             except EdaCliError:
                 pass
-            time.sleep(0.8)
+            time.sleep(0.35)
             if write_back_dir is not None:
                 dest = Path(write_back_dir).resolve()
                 if dest.exists():

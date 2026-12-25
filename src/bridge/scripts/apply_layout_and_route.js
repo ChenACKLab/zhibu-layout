@@ -26,13 +26,22 @@ const powerRuleConfig = args.powerRuleConfig || null;
 const autoRouteTimeoutMs = Number(args.autoRouteTimeoutMs || 90000);
 const targetBoardName = args.boardName || null;
 
+const stageTimingsMs = {};
+const _tStartAll = Date.now();
+let _tMark = _tStartAll;
+const markTime = (label) => {
+  const now = Date.now();
+  stageTimingsMs[label] = now - _tMark;
+  _tMark = now;
+};
+
 // 1. Wait for project & activate PCB tab
 let project = null;
 for (let i = 0; i < 30; i++) {
   await eda.dmt_Project.waitForReady(undefined, 5000);
   project = await eda.dmt_Project.getCurrentProjectInfo();
   if (project && project.uuid) break;
-  await new Promise((r) => setTimeout(r, 500));
+  await new Promise((r) => setTimeout(r, 150));
 }
 if (!project || !project.uuid) throw new Error('No active project loaded in apply_layout_and_route.js');
 await eda.dmt_Project.waitForReady(project.uuid, 30000);
@@ -223,11 +232,12 @@ try {
   for (let i = 0; i < 20; i++) {
     const st = await eda.pcb_Document.getCalculatingRatlineStatus();
     if (!st || st === 'idle' || st === 0 || (typeof st === 'object' && !st.active)) break;
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 120));
   }
   const rl = await eda.pcb_Document.getRatlines({ limit: 500 });
   initialRatlines = typeof rl?.total === 'number' ? rl.total : (rl?.items ? rl.items.length : 0);
 } catch (_) {}
+markTime('setup_place_rules_ratlines');
 
 // 3.5 Create temporary NO_WIRES keepout regions over MIXED connector shell slots
 const tempKeepoutIds = [];
@@ -258,7 +268,7 @@ async function runAutoRouteJob(routeProps, timeoutMs) {
       if (status.error) res.error = status.error;
       break;
     }
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 200));
   }
   if (res.state !== 'completed') {
     try { await eda.pcb_Document.cancelAutoJob(handle.jobId); } catch (_) {}
@@ -398,9 +408,13 @@ async function tuneDifferentialPairs() {
                 const newP = Number(await eda.pcb_Net.getNetLength(pNet) || 0);
                 const newN = Number(await eda.pcb_Net.getNetLength(nNet) || 0);
                 const newSkew = Math.abs(newP - newN);
-                const afterDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                const afterClrErrs = (afterDrc?.violations || []).filter((v) => v.errorType !== 'Differential Pair Error').length;
-                const afterDiffErrs = (afterDrc?.violations || []).filter((v) => v.errorType === 'Differential Pair Error').length;
+                let afterClrErrs = baseClearanceErrs + 1;
+                let afterDiffErrs = 1;
+                if (newSkew <= targetSkewMil) {
+                  const afterDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                  afterClrErrs = (afterDrc?.violations || []).filter((v) => v.errorType !== 'Differential Pair Error').length;
+                  afterDiffErrs = (afterDrc?.violations || []).filter((v) => v.errorType === 'Differential Pair Error').length;
+                }
 
                 if (afterClrErrs <= baseClearanceErrs && afterDiffErrs === 0 && newSkew <= targetSkewMil) {
                   tunedSuccess = true;
@@ -450,9 +464,9 @@ function ptToSegDist(px, py, x1, y1, x2, y2) {
 
 // Helper: safely place a batch of vias (with optional direct GND pad->via stub) & DRC-prune conflicts
 async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false) {
-  const placedIds = [];
-  const placedByRole = {};
-  if (!viaSpecs || !viaSpecs.length) return { placedCount: 0, byRole: placedByRole };
+    const placedIds = [];
+    const placedByRole = {};
+    if (!viaSpecs || !viaSpecs.length) return { placedCount: 0, byRole: placedByRole, prunedAny: false, survivedIds: [] };
 
   const curLines = (await eda.pcb_PrimitiveLine.getAll()) || [];
   const segCache = curLines.map((ln) => ({
@@ -543,7 +557,7 @@ async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false)
     try {
       if (rebuildBeforeDrc) {
         await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 150));
       }
       const placedSet = new Set(placedIds);
       const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
@@ -581,10 +595,15 @@ async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false)
         const rl = idToRole[okId] || 'VIA';
         placedByRole[rl] = (placedByRole[rl] || 0) + 1;
       }
-      return { placedCount: placedSet.size, byRole: placedByRole };
+      return {
+        placedCount: placedSet.size,
+        byRole: placedByRole,
+        prunedAny: badViaIds.size > 0 || badStubIds.size > 0,
+        survivedIds: [...placedSet],
+      };
     } catch (_) {}
   }
-  return { placedCount: placedIds.length, byRole: placedByRole };
+  return { placedCount: placedIds.length, byRole: placedByRole, prunedAny: false, survivedIds: placedIds };
 }
 
 // 4. Staged Hardware-First Routing Pipeline
@@ -675,7 +694,7 @@ if (routerMode === 'builtin') {
               if (!rst || rst === 'idle' || rst === 0 || (typeof rst === 'object' && !rst.active)) break;
               await new Promise((r) => setTimeout(r, 200));
             }
-            await new Promise((r) => setTimeout(r, 400));
+            await new Promise((r) => setTimeout(r, 150));
 
             const drcS1 = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
             const s1Bad = (drcS1?.violations || []).filter(
@@ -738,6 +757,7 @@ if (routerMode === 'builtin') {
         }
         routingInfo.stages[routingInfo.stages.length - 1].lockedSegs = lockedSegs;
         hasExistingTracks = lockedSegs > 0;
+        markTime('stage1_high_speed');
       }
 
       // Note: Decoupling GND, Thermal GND, Crystal Via Fence, and Stitching Vias are placed in Stage 3
@@ -898,6 +918,7 @@ if (routerMode === 'builtin') {
     routingInfo.error = { code: 'DSN_EXPORT_FAILED', message: String(err) };
   }
 }
+markTime('stage2_routing');
 
 // NOTE: Keep tempKeepoutIds (connector shell NPTH slot guards) alive until AFTER stage3_gnd_link finishes!
 
@@ -971,10 +992,8 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
       }
     }
 
-    await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-    await new Promise((r) => setTimeout(r, 500));
-
-    // 5c. Crystal GND diagonal case bridges + Active Decoupling/Thermal/Crystal GND Vias + Crystal Via Fence + Board Stitching Vias
+    // 5c. Crystal GND diagonal case bridges + Unified Active/Fence/Stitching Vias (1 rebuild instead of 4!)
+    const bridgeIds = [];
     for (const br of crystalGndBridges) {
       try {
         const bLine = await eda.pcb_PrimitiveLine.create(
@@ -987,22 +1006,62 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           br.widthMil || 10,
           false
         );
-        if (bLine && bLine.getState_PrimitiveId) {
-          const bid = bLine.getState_PrimitiveId();
-          const drcB = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-          const badB = (drcB?.violations || []).some((v) => v.obj1 === bid || v.obj2 === bid);
-          if (badB) await eda.pcb_PrimitiveLine.delete([bid]);
+        if (bLine && bLine.getState_PrimitiveId) bridgeIds.push(bLine.getState_PrimitiveId());
+      } catch (_) {}
+    }
+
+    // Tag stage1Vias vs postRouteVias so priority order is preserved (stage1Vias win space first)
+    // and all vias share a SINGLE copper rebuild + DRC prune cycle!
+    const taggedCombinedVias = [
+      ...stage1Vias.map((v) => ({ ...v, role: `S1::${v.role || 'VIA'}` })),
+      ...crystalFenceVias.map((v) => ({ ...v, role: `ST::${v.role || 'XTAL_FENCE'}` })),
+      ...stitchingViaCandidates.map((v) => ({ ...v, role: `ST::${v.role || 'STITCH'}` })),
+    ];
+
+    let needPostPruneRebuild = false;
+    if (taggedCombinedVias.length > 0) {
+      const combRes = await placeVerifiedVias(taggedCombinedVias, false, true);
+      needPostPruneRebuild = Boolean(combRes.prunedAny);
+      const s1Roles = {};
+      const stRoles = {};
+      let s1Count = 0;
+      let stCount = 0;
+      for (const [k, cnt] of Object.entries(combRes.byRole || {})) {
+        if (k.startsWith('S1::')) {
+          const orig = k.slice(4);
+          s1Roles[orig] = (s1Roles[orig] || 0) + cnt;
+          s1Count += cnt;
+        } else if (k.startsWith('ST::')) {
+          const orig = k.slice(4);
+          stRoles[orig] = (stRoles[orig] || 0) + cnt;
+          stCount += cnt;
+        }
+      }
+      viaStats.stage1 = { placedCount: s1Count, byRole: s1Roles };
+      viaStats.stitch = { placedCount: stCount, byRole: stRoles };
+    } else {
+      await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    if (bridgeIds.length > 0) {
+      try {
+        const drcB = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+        const badBridgeIds = bridgeIds.filter((bid) =>
+          (drcB?.violations || []).some((v) => v.errorType !== 'No Connection' && (v.obj1 === bid || v.obj2 === bid))
+        );
+        if (badBridgeIds.length) {
+          await eda.pcb_PrimitiveLine.delete(badBridgeIds);
+          needPostPruneRebuild = true;
         }
       } catch (_) {}
     }
 
-    viaStats.stage1 = await placeVerifiedVias(stage1Vias, false, true);
-    const postRouteVias = [...crystalFenceVias, ...stitchingViaCandidates];
-    viaStats.stitch = await placeVerifiedVias(postRouteVias, false, true);
-    if (viaStats.stage1.placedCount > 0 || viaStats.stitch.placedCount > 0) {
+    if (needPostPruneRebuild) {
       await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 150));
     }
+    markTime('stage3_pours_and_vias');
 
     // Helper: Transactional Stage-3 GND-only router link (4L FASTER first; 2L ULTRA_FAST only as last-resort fallback
     // after local GND escape dropper so 2L boards with solid pours never get bloated with 300mm daisy-chain GND tracks!)
@@ -1103,23 +1162,56 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
       try { await eda.pcb_PrimitiveRegion.delete(tempKeepoutIds); tempKeepoutIds.length = 0; } catch (_) {}
     }
 
-    // 5d. Fast Deterministic Local GND Escape Via Dropper (PRIMARY on 2L boards -> ultra-short local stubs & vias, zero trace bloat!):
-    // Any unrouted GND pad gets an immediate DRC-verified direct dogleg to nearest connected GND via
-    // or short stub + close GND via straight into the solid reference ground plane!
+    // 5d. Fast Batch Deterministic Local GND Escape Dropper (4x speedup: 2-4 total pour rebuilds instead of 30+!):
+    //   Pass A: Try 0 direct dogleg to nearest connected GND via (0 pour rebuilds, <1s)
+    //   Pass B: Batch non-conflicting Voronoi top stubs across ALL unrouted GND pads (max 2 pour rebuilds)
+    //   Pass C: Batch non-conflicting DRC-compliant minVia + stub across remaining pads (max 2 pour rebuilds)
+    //   Pass D: Stubborn single-pad fallback (at most 2 untried alternates per remaining pad)
     try {
       await eda.pcb_Document.startCalculatingRatline();
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 150));
       const drcGnd = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-      const noConnIds = new Set(
-        (drcGnd?.violations || [])
-          .filter((v) => v.errorType === 'No Connection')
-          .map((v) => v.obj1)
-          .filter(Boolean)
-      );
 
-      if (noConnIds.size > 0) {
-        const allPads = (await eda.pcb_PrimitivePad.getAll()) || [];
+      const allPads = (await eda.pcb_PrimitivePad.getAll()) || [];
+      const padById = new Map();
+      for (const p of allPads) {
+        const pid = p.getState_PrimitiveId ? p.getState_PrimitiveId() : '';
+        if (pid) padById.set(pid, p);
+      }
+
+      const extractUnroutedGndPads = (drcObj) => {
+        const seen = new Set();
+        const result = [];
+        for (const v of (drcObj?.violations || [])) {
+          if (v.errorType !== 'No Connection') continue;
+          for (const candidateId of [v.obj1, v.obj2]) {
+            if (!candidateId || seen.has(candidateId)) continue;
+            const pad = padById.get(candidateId);
+            if (!pad) continue;
+            const net = pad.getState_Net ? pad.getState_Net() : '';
+            if (String(net).toUpperCase() === 'GND') {
+              seen.add(candidateId);
+              result.push({
+                id: candidateId,
+                layer: pad.getState_Layer ? pad.getState_Layer() : 1,
+                xMil: pad.getState_X(),
+                yMil: pad.getState_Y(),
+              });
+            }
+          }
+        }
+        return result;
+      };
+
+      const initialUnroutedGnd = extractUnroutedGndPads(drcGnd);
+      if (initialUnroutedGnd.length > 0) {
         const baseErrCount = (drcGnd?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+        const noConnIdSet = new Set(
+          (drcGnd?.violations || [])
+            .filter((v) => v.errorType === 'No Connection')
+            .flatMap((v) => [v.obj1, v.obj2])
+            .filter(Boolean)
+        );
         const allLinesEsc = (await eda.pcb_PrimitiveLine.getAll()) || [];
         const escSegs = allLinesEsc.map((ln) => ({
           net: ln.getState_Net ? ln.getState_Net() : '',
@@ -1139,7 +1231,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           d: Number(v.getState_Diameter ? v.getState_Diameter() : 24),
         }));
         const connectedGndVias = escVias.filter(
-          (v) => String(v.net).toUpperCase() === 'GND' && !noConnIds.has(v.id)
+          (v) => String(v.net).toUpperCase() === 'GND' && !noConnIdSet.has(v.id)
         );
         const padCache = allPads.map((p) => ({
           id: p.getState_PrimitiveId ? p.getState_PrimitiveId() : '',
@@ -1148,13 +1240,8 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           x: p.getState_X(),
           y: p.getState_Y(),
         }));
-        const padById = new Map();
-        for (const p of allPads) {
-          const pid = p.getState_PrimitiveId ? p.getState_PrimitiveId() : '';
-          if (pid) padById.set(pid, p);
-        }
 
-        // Respect board DRC minimum via size (default 12/24 mil) so Try 2 never triggers Via Size errors!
+        // Respect board DRC minimum via size (default 12/24 mil) so Pass C/D never trigger Via Size errors!
         const minViaDrillMil = Number(engineConfig?.rules?.via?.h || 12);
         const minViaDiaMil = Number(engineConfig?.rules?.via?.d || 24);
         const priorityAnglesDeg = [
@@ -1164,366 +1251,730 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           15, 75, 105, 165, 195, 255, 285, 345,
         ];
 
-        let escapedCount = 0;
+        const isCopperFakeViolation = (v) =>
+          /Copper|Pour|Region|Fill/i.test(String(v.obj1Type || '')) ||
+          /Copper|Pour|Region|Fill/i.test(String(v.obj2Type || ''));
 
-        for (let escPass = 0; escPass < 2; escPass++) {
-          let passEscaped = 0;
-          // Refresh unrouted GND pads at the start of EVERY pass so MST shifts never hide newly exposed pads!
-          const passDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-          const passNoConnIds = new Set(
-            (passDrc?.violations || [])
-              .filter((v) => v.errorType === 'No Connection')
-              .map((v) => v.obj1)
-              .filter(Boolean)
+        const segToSegDist = (ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) => {
+          return Math.min(
+            ptToSegDist(ax1, ay1, bx1, by1, bx2, by2),
+            ptToSegDist(ax2, ay2, bx1, by1, bx2, by2),
+            ptToSegDist((ax1 + ax2) * 0.5, (ay1 + ay2) * 0.5, bx1, by1, bx2, by2),
+            ptToSegDist(bx1, by1, ax1, ay1, ax2, ay2),
+            ptToSegDist(bx2, by2, ax1, ay1, ax2, ay2)
           );
-          if (passNoConnIds.size === 0) break;
+        };
 
-          const targetGndPads = [];
-          for (const pid of passNoConnIds) {
-            const pad = padById.get(pid);
-            if (!pad) continue;
-            const net = pad.getState_Net ? pad.getState_Net() : '';
-            if (String(net).toUpperCase() === 'GND') {
-              targetGndPads.push({
-                id: pid,
-                layer: pad.getState_Layer ? pad.getState_Layer() : 1,
-                xMil: pad.getState_X(),
-                yMil: pad.getState_Y(),
-              });
-            }
-          }
-          if (targetGndPads.length === 0) break;
-
-          for (const gp of targetGndPads) {
-            const curDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-            const curNoConn = (curDrc?.violations || []).filter((v) => v.errorType === 'No Connection');
-            const stillUnconn = curNoConn.some((v) => v.obj1 === gp.id);
-            if (!stillUnconn) continue;
-            const curNoConnCount = curNoConn.length;
-
-            const stubLayer = gp.layer === 2 ? 2 : 1;
-            let padEscaped = false;
-
-            // Helper: compute minimum clearance (mil) from a point (px, py) to all non-GND pads, non-GND tracks, and vias
-            // Sorting candidates by largest clearance puts the widest open copper gap at index 0!
-            const pointClearanceScore = (px, py, checkAllLayers) => {
-              let minD = 9999.0;
-              for (const pc of padCache) {
-                if (pc.id === gp.id) continue;
-                if (checkAllLayers || pc.layer === stubLayer || pc.layer === 12) {
-                  if (pc.net !== 'GND') {
-                    const d = Math.hypot(px - pc.x, py - pc.y) - 10.0;
-                    if (d < minD) minD = d;
-                  }
-                }
-              }
-              for (const seg of escSegs) {
-                if (checkAllLayers || seg.layer === stubLayer) {
-                  if (seg.net !== 'GND') {
-                    const d = ptToSegDist(px, py, seg.x1, seg.y1, seg.x2, seg.y2) - seg.w * 0.5;
-                    if (d < minD) minD = d;
-                  }
-                }
-              }
-              for (const ev of escVias) {
-                const d = Math.hypot(px - ev.x, py - ev.y) - ev.d * 0.5;
+        const pointClearanceScore = (gpId, stubLayer, px, py, checkAllLayers) => {
+          let minD = 9999.0;
+          for (const pc of padCache) {
+            if (pc.id === gpId) continue;
+            if (checkAllLayers || pc.layer === stubLayer || pc.layer === 12) {
+              if (pc.net !== 'GND') {
+                const d = Math.hypot(px - pc.x, py - pc.y) - 10.0;
                 if (d < minD) minD = d;
               }
-              return minD;
-            };
+            }
+          }
+          for (const seg of escSegs) {
+            if (checkAllLayers || seg.layer === stubLayer) {
+              if (seg.net !== 'GND') {
+                const d = ptToSegDist(px, py, seg.x1, seg.y1, seg.x2, seg.y2) - seg.w * 0.5;
+                if (d < minD) minD = d;
+              }
+            }
+          }
+          for (const ev of escVias) {
+            const d = Math.hypot(px - ev.x, py - ev.y) - ev.d * 0.5;
+            if (d < minD) minD = d;
+          }
+          return minD;
+        };
 
-            // Helper: fast geometry pre-check for a list of same-layer segments [ax,ay,bx,by]
-            const checkSameLayerSegs = (segs, wMil) => {
-              const halfW = wMil * 0.5;
-              for (const [ax, ay, bx, by] of segs) {
-                for (const pc of padCache) {
-                  if (pc.id === gp.id) continue;
-                  if ((pc.layer === stubLayer || pc.layer === 12) && pc.net !== 'GND') {
-                    if (ptToSegDist(pc.x, pc.y, ax, ay, bx, by) < 12.5) return false;
-                  }
-                }
-                for (const seg of escSegs) {
-                  if (seg.layer === stubLayer && seg.net !== 'GND') {
-                    for (const t of [0.25, 0.5, 0.75, 1.0]) {
-                      const sx = ax + t * (bx - ax);
-                      const sy = ay + t * (by - ay);
-                      if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < halfW + seg.w * 0.5 + 4.5) {
-                        return false;
-                      }
-                    }
+        const checkSameLayerSegs = (gpId, stubLayer, segs, wMil) => {
+          const halfW = wMil * 0.5;
+          for (const [ax, ay, bx, by] of segs) {
+            for (const pc of padCache) {
+              if (pc.id === gpId) continue;
+              if ((pc.layer === stubLayer || pc.layer === 12) && pc.net !== 'GND') {
+                if (ptToSegDist(pc.x, pc.y, ax, ay, bx, by) < 12.5) return false;
+              }
+            }
+            for (const seg of escSegs) {
+              if (seg.layer === stubLayer && seg.net !== 'GND') {
+                for (const t of [0.25, 0.5, 0.75, 1.0]) {
+                  const sx = ax + t * (bx - ax);
+                  const sy = ay + t * (by - ay);
+                  if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < halfW + seg.w * 0.5 + 4.5) {
+                    return false;
                   }
                 }
               }
-              return true;
-            };
+            }
+          }
+          return true;
+        };
 
-            // Try 0 (Fastest & cleanest, 0 pour rebuilds!): Direct or 2-segment pin-axis dogleg to nearest connected GND via!
+        const buildSameLayerCands = (gp) => {
+          const stubLayer = gp.layer === 2 ? 2 : 1;
+          const straight = [];
+          for (const deg of priorityAnglesDeg) {
+            const ang = (deg * Math.PI) / 180.0;
+            for (const radMil of [80, 98, 62, 46]) {
+              const tx = gp.xMil + radMil * Math.cos(ang);
+              const ty = gp.yMil + radMil * Math.sin(ang);
+              const segs = [[gp.xMil, gp.yMil, tx, ty]];
+              if (checkSameLayerSegs(gp.id, stubLayer, segs, 8)) {
+                const score = Math.min(
+                  pointClearanceScore(gp.id, stubLayer, tx, ty, false),
+                  pointClearanceScore(gp.id, stubLayer, (gp.xMil + tx) * 0.5, (gp.yMil + ty) * 0.5, false)
+                );
+                straight.push({ key: `S:${deg}:${radMil}`, segs, wMil: 8, score });
+                break;
+              }
+            }
+          }
+          straight.sort((a, b) => b.score - a.score);
+
+          const doglegs = [];
+          for (const deg of [0, 90, 180, 270]) {
+            const ang0 = (deg * Math.PI) / 180.0;
+            const mx = gp.xMil + 30.0 * Math.cos(ang0);
+            const my = gp.yMil + 30.0 * Math.sin(ang0);
+            for (const bend of [45, -45]) {
+              const ang1 = ((deg + bend) * Math.PI) / 180.0;
+              const ex = mx + 44.0 * Math.cos(ang1);
+              const ey = my + 44.0 * Math.sin(ang1);
+              const segs = [[gp.xMil, gp.yMil, mx, my], [mx, my, ex, ey]];
+              if (checkSameLayerSegs(gp.id, stubLayer, segs, 6)) {
+                doglegs.push({
+                  key: `D:${deg}:${bend}`,
+                  segs,
+                  wMil: 6,
+                  score: pointClearanceScore(gp.id, stubLayer, ex, ey, false),
+                });
+              }
+            }
+          }
+          doglegs.sort((a, b) => b.score - a.score);
+          return [...straight.slice(0, 4), ...doglegs.slice(0, 2)];
+        };
+
+        const buildViaCands = (gp) => {
+          const stubLayer = gp.layer === 2 ? 2 : 1;
+          const vRad = minViaDiaMil * 0.5;
+          const cands = [];
+          for (const deg of priorityAnglesDeg) {
+            const ang = (deg * Math.PI) / 180.0;
+            for (const radMil of [76, 92, 60, 46, 36]) {
+              const vx = gp.xMil + radMil * Math.cos(ang);
+              const vy = gp.yMil + radMil * Math.sin(ang);
+              let ok = true;
+              for (const pc of padCache) {
+                if (pc.id === gp.id) continue;
+                if (Math.hypot(vx - pc.x, vy - pc.y) < vRad + 10.5) { ok = false; break; }
+                if ((pc.layer === stubLayer || pc.layer === 12) && pc.net !== 'GND') {
+                  if (ptToSegDist(pc.x, pc.y, gp.xMil, gp.yMil, vx, vy) < 12.0) { ok = false; break; }
+                }
+              }
+              if (!ok) continue;
+              for (const seg of escSegs) {
+                if (ptToSegDist(vx, vy, seg.x1, seg.y1, seg.x2, seg.y2) < vRad + seg.w * 0.5 + (seg.net === 'GND' ? 2.5 : 5.5)) {
+                  ok = false; break;
+                }
+                if (seg.layer === stubLayer && seg.net !== 'GND') {
+                  for (const t of [0.25, 0.5, 0.75]) {
+                    const sx = gp.xMil + t * (vx - gp.xMil);
+                    const sy = gp.yMil + t * (vy - gp.yMil);
+                    if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < 3.5 + seg.w * 0.5 + 5.0) {
+                      ok = false; break;
+                    }
+                  }
+                  if (!ok) break;
+                }
+              }
+              if (!ok) continue;
+              for (const ev of escVias) {
+                if (Math.hypot(vx - ev.x, vy - ev.y) < vRad + ev.d * 0.5 + 6.0) { ok = false; break; }
+              }
+              if (ok) {
+                cands.push({
+                  key: `V:${deg}:${radMil}`,
+                  vx,
+                  vy,
+                  vDrill: minViaDrillMil,
+                  vDia: minViaDiaMil,
+                  score: pointClearanceScore(gp.id, stubLayer, vx, vy, true),
+                });
+                break;
+              }
+            }
+          }
+          cands.sort((a, b) => b.score - a.score);
+          return cands.slice(0, 6);
+        };
+
+        let escapedCount = 0;
+        let pourRebuildsInDropper = 0;
+        let drcChecksInDropper = 1; // initial drcGnd
+        let dirtyAfterLastRebuild = false;
+        const drcFailedKeysByPad = new Map();
+        const markDrcFailed = (padId, key) => {
+          if (!drcFailedKeysByPad.has(padId)) drcFailedKeysByPad.set(padId, new Set());
+          drcFailedKeysByPad.get(padId).add(key);
+        };
+        const isDrcFailed = (padId, key) =>
+          drcFailedKeysByPad.has(padId) && drcFailedKeysByPad.get(padId).has(key);
+
+        // Pass A (Batch Try 0): 0 pour rebuilds, 1 SINGLE checkDetailed() across ALL unrouted GND pads!
+        const runBatchPassADirectViaLink = async (seedDrc) => {
+          const targetPads = extractUnroutedGndPads(seedDrc);
+          if (!targetPads.length || !connectedGndVias.length) return seedDrc;
+          const beforeNoConnCount = (seedDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
+
+          const batchA = [];
+          const batchASegs = [];
+          for (const gp of targetPads) {
+            const stubLayer = gp.layer === 2 ? 2 : 1;
             const nearGndVias = connectedGndVias
               .map((v) => ({ v, dist: Math.hypot(v.x - gp.xMil, v.y - gp.yMil) }))
-              .filter((item) => item.dist >= 16.0 && item.dist <= 200.0)
+              .filter((item) => item.dist >= 16.0 && item.dist <= 150.0)
               .sort((a, b) => a.dist - b.dist)
-              .slice(0, 4);
+              .slice(0, 3);
 
-            const viaDoglegCands = [];
+            let picked = null;
             for (const { v } of nearGndVias) {
+              const candList = [];
               const dx = v.x - gp.xMil;
               const dy = v.y - gp.yMil;
+              // Always prefer orthogonal pin-axis exit dogleg FIRST so fine-pitch LQFP pads never clip neighboring pads!
               const exitAxes = Math.abs(dx) >= Math.abs(dy)
                 ? [[Math.sign(dx) || 1, 0], [0, Math.sign(dy) || 1]]
                 : [[0, Math.sign(dy) || 1], [Math.sign(dx) || 1, 0]];
               for (const [ux, uy] of exitAxes) {
-                for (const exitMil of [28, 34, 20]) {
+                for (const exitMil of [30.0, 22.0]) {
                   const mx = gp.xMil + ux * exitMil;
                   const my = gp.yMil + uy * exitMil;
                   const segs = [[gp.xMil, gp.yMil, mx, my], [mx, my, v.x, v.y]];
-                  if (checkSameLayerSegs(segs, 6)) {
-                    viaDoglegCands.push({ segs, wMil: 8 });
-                    viaDoglegCands.push({ segs, wMil: 6 });
+                  if (checkSameLayerSegs(gp.id, stubLayer, segs, 6)) {
+                    candList.push({ segs, wMil: 7 });
                     break;
                   }
                 }
               }
-              const directSegs = [[gp.xMil, gp.yMil, v.x, v.y]];
-              if (checkSameLayerSegs(directSegs, 6)) {
-                viaDoglegCands.push({ segs: directSegs, wMil: 8 });
+              // Only allow direct diagonal segment when pad has no very close neighboring pad (< 26 mil pitch, e.g. LQFP-48)
+              const hasFinePitchNeighbor = padCache.some(
+                (pc) =>
+                  pc.id !== gp.id &&
+                  (pc.layer === stubLayer || pc.layer === 12) &&
+                  Math.hypot(pc.x - gp.xMil, pc.y - gp.yMil) < 26.0
+              );
+              if (!hasFinePitchNeighbor) {
+                const directSegs = [[gp.xMil, gp.yMil, v.x, v.y]];
+                if (checkSameLayerSegs(gp.id, stubLayer, directSegs, 8)) {
+                  candList.push({ segs: directSegs, wMil: 8 });
+                }
+              }
+              for (const c of candList) {
+                let clash = false;
+                for (const [ax, ay, bx, by] of c.segs) {
+                  for (const bs of batchASegs) {
+                    if (bs.layer === stubLayer && segToSegDist(ax, ay, bx, by, bs.x1, bs.y1, bs.x2, bs.y2) < 12.0) {
+                      clash = true;
+                      break;
+                    }
+                  }
+                  if (clash) break;
+                }
+                if (!clash) {
+                  picked = c;
+                  break;
+                }
+              }
+              if (picked) break;
+            }
+            if (!picked) continue;
+
+            const segIds = [];
+            try {
+              let okCreate = true;
+              for (const [ax, ay, bx, by] of picked.segs) {
+                const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, ax, ay, bx, by, picked.wMil, false);
+                if (lObj && lObj.getState_PrimitiveId) segIds.push(lObj.getState_PrimitiveId());
+                else { okCreate = false; break; }
+              }
+              if (okCreate && segIds.length === picked.segs.length) {
+                batchA.push({ gp, stubLayer, segs: picked.segs, wMil: picked.wMil, segIds });
+                for (const [ax, ay, bx, by] of picked.segs) {
+                  batchASegs.push({ layer: stubLayer, x1: ax, y1: ay, x2: bx, y2: by });
+                }
+              } else if (segIds.length) {
+                try { await eda.pcb_PrimitiveLine.delete(segIds); } catch (_) {}
+              }
+            } catch (_) {
+              if (segIds.length) { try { await eda.pcb_PrimitiveLine.delete(segIds); } catch (_) {} }
+            }
+          }
+          if (!batchA.length) return seedDrc;
+
+          const postDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+          drcChecksInDropper += 1;
+          const postBadObjIds = new Set();
+          const postNoConnObjIds = new Set();
+          let postNoConnCount = 0;
+          for (const v of (postDrc?.violations || [])) {
+            if (v.errorType === 'No Connection') {
+              postNoConnCount += 1;
+              if (v.obj1) postNoConnObjIds.add(v.obj1);
+              if (v.obj2) postNoConnObjIds.add(v.obj2);
+            } else {
+              if (v.obj1) postBadObjIds.add(v.obj1);
+              if (v.obj2) postBadObjIds.add(v.obj2);
+            }
+          }
+          const postNonConnCount = (postDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+
+          const delIds = [];
+          for (const ent of batchA) {
+            const hasErr = ent.segIds.some((id) => postBadObjIds.has(id));
+            const stillUnconn = postNoConnObjIds.has(ent.gp.id) || ent.segIds.some((id) => postNoConnObjIds.has(id));
+            if (
+              hasErr ||
+              stillUnconn ||
+              postNoConnCount >= beforeNoConnCount ||
+              (postNonConnCount > baseErrCount && postBadObjIds.size === 0)
+            ) {
+              delIds.push(...ent.segIds);
+            } else {
+              escapedCount += 1;
+              dirtyAfterLastRebuild = true;
+              for (const [ax, ay, bx, by] of ent.segs) {
+                escSegs.push({ net: 'GND', layer: ent.stubLayer, x1: ax, y1: ay, x2: bx, y2: by, w: ent.wMil });
+              }
+            }
+          }
+          if (delIds.length) {
+            try { await eda.pcb_PrimitiveLine.delete(delIds); } catch (_) {}
+            const refreshed = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+            drcChecksInDropper += 1;
+            return refreshed;
+          }
+          return postDrc;
+        };
+
+        let latestDrc = await runBatchPassADirectViaLink(drcGnd);
+
+        // Pass B (Batch Try 1): 1 SINGLE batch wave across ALL remaining unrouted GND pads (1 pour rebuild!)
+        {
+          const beforeWaveNoConnCount = (latestDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
+          const remaining = extractUnroutedGndPads(latestDrc);
+          if (remaining.length > 0) {
+            const batchEntries = [];
+            const batchSegs = [];
+            for (const gp of remaining) {
+              const stubLayer = gp.layer === 2 ? 2 : 1;
+              const cands = buildSameLayerCands(gp);
+              let picked = null;
+              for (const c of cands) {
+                if (isDrcFailed(gp.id, c.key)) continue;
+                let clash = false;
+                for (const [ax, ay, bx, by] of c.segs) {
+                  for (const bs of batchSegs) {
+                    if (bs.layer === stubLayer && segToSegDist(ax, ay, bx, by, bs.x1, bs.y1, bs.x2, bs.y2) < 14.0) {
+                      clash = true;
+                      break;
+                    }
+                  }
+                  if (clash) break;
+                }
+                if (!clash) {
+                  picked = c;
+                  break;
+                }
+              }
+              if (!picked) continue;
+              const segIds = [];
+              try {
+                let okCreate = true;
+                for (const [ax, ay, bx, by] of picked.segs) {
+                  const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, ax, ay, bx, by, picked.wMil, false);
+                  if (lObj && lObj.getState_PrimitiveId) segIds.push(lObj.getState_PrimitiveId());
+                  else { okCreate = false; break; }
+                }
+                if (okCreate && segIds.length === picked.segs.length) {
+                  batchEntries.push({ gp, stubLayer, key: picked.key, segs: picked.segs, wMil: picked.wMil, segIds });
+                  for (const [ax, ay, bx, by] of picked.segs) {
+                    batchSegs.push({ layer: stubLayer, x1: ax, y1: ay, x2: bx, y2: by });
+                  }
+                } else if (segIds.length) {
+                  try { await eda.pcb_PrimitiveLine.delete(segIds); } catch (_) {}
+                }
+              } catch (_) {
+                if (segIds.length) { try { await eda.pcb_PrimitiveLine.delete(segIds); } catch (_) {} }
               }
             }
 
-            for (const cand of viaDoglegCands.slice(0, 6)) {
-              const createdIds = [];
-              try {
-                let allOk = true;
-                for (const [ax, ay, bx, by] of cand.segs) {
-                  const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, ax, ay, bx, by, cand.wMil, false);
-                  if (lObj && lObj.getState_PrimitiveId) createdIds.push(lObj.getState_PrimitiveId());
-                  else { allOk = false; break; }
+            if (batchEntries.length > 0) {
+              const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+              drcChecksInDropper += 1;
+              const preBadIds = new Set();
+              for (const v of (preDrc?.violations || [])) {
+                if (v.errorType === 'No Connection' || isCopperFakeViolation(v)) continue;
+                if (v.obj1) preBadIds.add(v.obj1);
+                if (v.obj2) preBadIds.add(v.obj2);
+              }
+              const survivors = [];
+              const toDeletePre = [];
+              for (const ent of batchEntries) {
+                if (ent.segIds.some((id) => preBadIds.has(id))) {
+                  markDrcFailed(ent.gp.id, ent.key);
+                  toDeletePre.push(...ent.segIds);
+                } else {
+                  survivors.push(ent);
                 }
-                if (allOk && createdIds.length === cand.segs.length) {
+              }
+              if (toDeletePre.length) {
+                try { await eda.pcb_PrimitiveLine.delete(toDeletePre); } catch (_) {}
+              }
+
+              if (survivors.length > 0) {
+                await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+                pourRebuildsInDropper += 1;
+                dirtyAfterLastRebuild = false;
+
+                const postDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                drcChecksInDropper += 1;
+                const postBadObjIds = new Set();
+                const postNoConnObjIds = new Set();
+                let postNoConnCount = 0;
+                for (const v of (postDrc?.violations || [])) {
+                  if (v.errorType === 'No Connection') {
+                    postNoConnCount += 1;
+                    if (v.obj1) postNoConnObjIds.add(v.obj1);
+                    if (v.obj2) postNoConnObjIds.add(v.obj2);
+                  } else {
+                    if (v.obj1) postBadObjIds.add(v.obj1);
+                    if (v.obj2) postBadObjIds.add(v.obj2);
+                  }
+                }
+                const postNonConnCount = (postDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+
+                const toDeletePost = [];
+                for (const ent of survivors) {
+                  const hasErr = ent.segIds.some((id) => postBadObjIds.has(id));
+                  const stillUnconn =
+                    postNoConnObjIds.has(ent.gp.id) ||
+                    ent.segIds.some((id) => postNoConnObjIds.has(id));
+                  if (hasErr) {
+                    markDrcFailed(ent.gp.id, ent.key);
+                    toDeletePost.push(...ent.segIds);
+                  } else if (
+                    stillUnconn ||
+                    postNoConnCount >= beforeWaveNoConnCount ||
+                    (postNonConnCount > baseErrCount && postBadObjIds.size === 0)
+                  ) {
+                    // Do NOT ban key in drcFailedKeysByPad: a valid stub may merely be an MST partner of a nearby unrouted pad!
+                    toDeletePost.push(...ent.segIds);
+                  } else {
+                    escapedCount += 1;
+                    for (const [ax, ay, bx, by] of ent.segs) {
+                      escSegs.push({ net: 'GND', layer: ent.stubLayer, x1: ax, y1: ay, x2: bx, y2: by, w: ent.wMil });
+                    }
+                  }
+                }
+                if (toDeletePost.length) {
+                  try { await eda.pcb_PrimitiveLine.delete(toDeletePost); } catch (_) {}
+                  dirtyAfterLastRebuild = true;
+                }
+                latestDrc = postDrc;
+              }
+            }
+          }
+        }
+
+        // Pass C (Batch Try 2): 1 SINGLE batch wave of DRC-compliant minVia + stub for remaining pads (1 pour rebuild!)
+        {
+          if (dirtyAfterLastRebuild) {
+            await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+            pourRebuildsInDropper += 1;
+            dirtyAfterLastRebuild = false;
+            latestDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+            drcChecksInDropper += 1;
+          }
+          const beforeWaveNoConnCount = (latestDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
+          const remaining = extractUnroutedGndPads(latestDrc);
+          if (remaining.length > 0) {
+            const batchViaEntries = [];
+            const batchVias = [];
+            const batchSegs = [];
+            for (const gp of remaining) {
+              const stubLayer = gp.layer === 2 ? 2 : 1;
+              const cands = buildViaCands(gp);
+              let picked = null;
+              for (const c of cands) {
+                if (isDrcFailed(gp.id, c.key)) continue;
+                let clash = false;
+                for (const bv of batchVias) {
+                  if (Math.hypot(c.vx - bv.vx, c.vy - bv.vy) < c.vDia + 12.0) { clash = true; break; }
+                }
+                if (!clash) {
+                  for (const bs of batchSegs) {
+                    if (bs.layer === stubLayer && segToSegDist(gp.xMil, gp.yMil, c.vx, c.vy, bs.x1, bs.y1, bs.x2, bs.y2) < 14.0) {
+                      clash = true; break;
+                    }
+                  }
+                }
+                if (!clash) { picked = c; break; }
+              }
+              if (!picked) continue;
+
+              let vid = null;
+              let lid = null;
+              try {
+                const vObj = await eda.pcb_PrimitiveVia.create('GND', picked.vx, picked.vy, picked.vDrill, picked.vDia, 0, null, null, false);
+                if (vObj && vObj.getState_PrimitiveId) vid = vObj.getState_PrimitiveId();
+                const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, gp.xMil, gp.yMil, picked.vx, picked.vy, 7, false);
+                if (lObj && lObj.getState_PrimitiveId) lid = lObj.getState_PrimitiveId();
+                if (vid && lid) {
+                  batchViaEntries.push({ gp, stubLayer, cand: picked, vid, lid });
+                  batchVias.push({ vx: picked.vx, vy: picked.vy });
+                  batchSegs.push({ layer: stubLayer, x1: gp.xMil, y1: gp.yMil, x2: picked.vx, y2: picked.vy });
+                } else {
+                  if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} }
+                  if (vid) { try { await eda.pcb_PrimitiveVia.delete([vid]); } catch (_) {} }
+                }
+              } catch (_) {
+                if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} }
+                if (vid) { try { await eda.pcb_PrimitiveVia.delete([vid]); } catch (_) {} }
+              }
+            }
+
+            if (batchViaEntries.length > 0) {
+              const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+              drcChecksInDropper += 1;
+              const preBadIds = new Set();
+              for (const v of (preDrc?.violations || [])) {
+                if (v.errorType === 'No Connection' || isCopperFakeViolation(v)) continue;
+                if (v.obj1) preBadIds.add(v.obj1);
+                if (v.obj2) preBadIds.add(v.obj2);
+              }
+              const survivors = [];
+              const delLinesPre = [];
+              const delViasPre = [];
+              for (const ent of batchViaEntries) {
+                if (preBadIds.has(ent.vid) || preBadIds.has(ent.lid)) {
+                  markDrcFailed(ent.gp.id, ent.cand.key);
+                  delLinesPre.push(ent.lid);
+                  delViasPre.push(ent.vid);
+                } else {
+                  survivors.push(ent);
+                }
+              }
+              if (delLinesPre.length) { try { await eda.pcb_PrimitiveLine.delete(delLinesPre); } catch (_) {} }
+              if (delViasPre.length) { try { await eda.pcb_PrimitiveVia.delete(delViasPre); } catch (_) {} }
+
+              if (survivors.length > 0) {
+                await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+                pourRebuildsInDropper += 1;
+                dirtyAfterLastRebuild = false;
+
+                const postDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                drcChecksInDropper += 1;
+                const postBadObjIds = new Set();
+                const postNoConnObjIds = new Set();
+                let postNoConnCount = 0;
+                for (const v of (postDrc?.violations || [])) {
+                  if (v.errorType === 'No Connection') {
+                    postNoConnCount += 1;
+                    if (v.obj1) postNoConnObjIds.add(v.obj1);
+                    if (v.obj2) postNoConnObjIds.add(v.obj2);
+                  } else {
+                    if (v.obj1) postBadObjIds.add(v.obj1);
+                    if (v.obj2) postBadObjIds.add(v.obj2);
+                  }
+                }
+                const postNonConnCount = (postDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+
+                const delLinesPost = [];
+                const delViasPost = [];
+                for (const ent of survivors) {
+                  const hasErr = postBadObjIds.has(ent.vid) || postBadObjIds.has(ent.lid);
+                  const stillUnconn =
+                    postNoConnObjIds.has(ent.gp.id) ||
+                    postNoConnObjIds.has(ent.lid) ||
+                    postNoConnObjIds.has(ent.vid);
+                  if (hasErr) {
+                    markDrcFailed(ent.gp.id, ent.cand.key);
+                    delLinesPost.push(ent.lid);
+                    delViasPost.push(ent.vid);
+                  } else if (
+                    stillUnconn ||
+                    postNoConnCount >= beforeWaveNoConnCount ||
+                    (postNonConnCount > baseErrCount && postBadObjIds.size === 0)
+                  ) {
+                    delLinesPost.push(ent.lid);
+                    delViasPost.push(ent.vid);
+                  } else {
+                    escapedCount += 1;
+                    const viaRec = { id: ent.vid, net: 'GND', x: ent.cand.vx, y: ent.cand.vy, d: ent.cand.vDia };
+                    escVias.push(viaRec);
+                    connectedGndVias.push(viaRec);
+                    escSegs.push({
+                      net: 'GND',
+                      layer: ent.stubLayer,
+                      x1: ent.gp.xMil,
+                      y1: ent.gp.yMil,
+                      x2: ent.cand.vx,
+                      y2: ent.cand.vy,
+                      w: 7,
+                    });
+                  }
+                }
+                if (delLinesPost.length) { try { await eda.pcb_PrimitiveLine.delete(delLinesPost); } catch (_) {} dirtyAfterLastRebuild = true; }
+                if (delViasPost.length) { try { await eda.pcb_PrimitiveVia.delete(delViasPost); } catch (_) {} dirtyAfterLastRebuild = true; }
+                latestDrc = postDrc;
+              }
+            }
+          }
+        }
+
+        // Pass D (Stubborn single-pad exact fallback): ONLY for the final 1-2 tightly-paired pads (e.g. R1/R2)
+        // Re-uses non-DRC-failed top candidates (including candidates only dropped earlier as MST partners!)
+        // and accepts strictly on exact `testNoConnCount < curNoConnCount`!
+        if (dirtyAfterLastRebuild) {
+          await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+          pourRebuildsInDropper += 1;
+          dirtyAfterLastRebuild = false;
+          latestDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+          drcChecksInDropper += 1;
+        }
+        const hasExistingGndTrack = (gp) => {
+          const lay = gp.layer === 2 ? 2 : 1;
+          return escSegs.some(
+            (s) =>
+              s.net === 'GND' &&
+              s.layer === lay &&
+              (Math.hypot(s.x1 - gp.xMil, s.y1 - gp.yMil) < 6.0 ||
+                Math.hypot(s.x2 - gp.xMil, s.y2 - gp.yMil) < 6.0)
+          );
+        };
+        // Prioritize actually disconnected SMD pads BEFORE already-connected MST anchors (THT pads or pads with existing GND stubs)!
+        const stubbornPads = extractUnroutedGndPads(latestDrc).sort((a, b) => {
+          const scoreA = (hasExistingGndTrack(a) ? 2 : 0) + (a.layer === 12 ? 1 : 0);
+          const scoreB = (hasExistingGndTrack(b) ? 2 : 0) + (b.layer === 12 ? 1 : 0);
+          return scoreA - scoreB;
+        });
+        for (const gp of stubbornPads) {
+          const curNoConn = (latestDrc?.violations || []).filter((v) => v.errorType === 'No Connection');
+          if (!curNoConn.some((v) => v.obj1 === gp.id || v.obj2 === gp.id)) continue;
+          const curNoConnCount = curNoConn.length;
+          const stubLayer = gp.layer === 2 ? 2 : 1;
+          let padDone = false;
+
+          // D1: Top 3 non-DRC-failed same-layer stubs/doglegs (0 extra vias if Top GND copper is reachable!)
+          const d1Cands = buildSameLayerCands(gp).filter((c) => !isDrcFailed(gp.id, c.key)).slice(0, 3);
+          for (const c of d1Cands) {
+            const segIds = [];
+            try {
+              let okCreate = true;
+              for (const [ax, ay, bx, by] of c.segs) {
+                const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, ax, ay, bx, by, c.wMil, false);
+                if (lObj && lObj.getState_PrimitiveId) segIds.push(lObj.getState_PrimitiveId());
+                else { okCreate = false; break; }
+              }
+              if (okCreate && segIds.length === c.segs.length) {
+                const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                drcChecksInDropper += 1;
+                const preNonConn = (preDrc?.violations || []).filter(
+                  (v) => v.errorType !== 'No Connection' && !isCopperFakeViolation(v)
+                ).length;
+                if (preNonConn <= baseErrCount) {
+                  await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+                  pourRebuildsInDropper += 1;
+                  dirtyAfterLastRebuild = false;
                   const testDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                  drcChecksInDropper += 1;
                   const testNonConn = (testDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
                   const testNoConnCount = (testDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
                   if (testNonConn <= baseErrCount && testNoConnCount < curNoConnCount) {
                     escapedCount += 1;
-                    passEscaped += 1;
-                    padEscaped = true;
-                    for (const [ax, ay, bx, by] of cand.segs) {
-                      escSegs.push({ net: 'GND', layer: stubLayer, x1: ax, y1: ay, x2: bx, y2: by, w: cand.wMil });
+                    padDone = true;
+                    latestDrc = testDrc;
+                    for (const [ax, ay, bx, by] of c.segs) {
+                      escSegs.push({ net: 'GND', layer: stubLayer, x1: ax, y1: ay, x2: bx, y2: by, w: c.wMil });
                     }
                     break;
                   }
                 }
-                if (createdIds.length) { try { await eda.pcb_PrimitiveLine.delete(createdIds); } catch (_) {} }
-              } catch (_) {
-                if (createdIds.length) { try { await eda.pcb_PrimitiveLine.delete(createdIds); } catch (_) {} }
               }
-            }
-            if (padEscaped) continue;
-
-            // Try 1: Short same-layer 8 mil GND stub into same-layer GND copper pour
-            // Sorted by maximum Voronoi clearance score (widest open copper gap FIRST -> max 3 pour rebuilds!)
-            const sameLayerCands = [];
-            for (const deg of priorityAnglesDeg) {
-              const ang = (deg * Math.PI) / 180.0;
-              for (const radMil of [80, 98, 62, 46]) {
-                const tx = gp.xMil + radMil * Math.cos(ang);
-                const ty = gp.yMil + radMil * Math.sin(ang);
-                if (checkSameLayerSegs([[gp.xMil, gp.yMil, tx, ty]], 8)) {
-                  const score = Math.min(
-                    pointClearanceScore(tx, ty, false),
-                    pointClearanceScore((gp.xMil + tx) * 0.5, (gp.yMil + ty) * 0.5, false)
-                  );
-                  sameLayerCands.push({ tx, ty, score });
-                  break;
-                }
-              }
-            }
-            sameLayerCands.sort((a, b) => b.score - a.score);
-            for (const { tx, ty } of sameLayerCands.slice(0, 3)) {
-              let lid = null;
-              try {
-                const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, gp.xMil, gp.yMil, tx, ty, 8, false);
-                if (lObj && lObj.getState_PrimitiveId) lid = lObj.getState_PrimitiveId();
-                if (lid) {
-                  const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                  const preNonConn = (preDrc?.violations || []).filter(
-                    (v) =>
-                      v.errorType !== 'No Connection' &&
-                      !/Copper|Pour|Region|Fill/i.test(String(v.obj1Type || '')) &&
-                      !/Copper|Pour|Region|Fill/i.test(String(v.obj2Type || ''))
-                  ).length;
-                  if (preNonConn <= baseErrCount) {
-                    await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-                    const testDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                    const testNonConn = (testDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
-                    const testNoConnCount = (testDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
-                    if (testNonConn <= baseErrCount && testNoConnCount < curNoConnCount) {
-                      escapedCount += 1;
-                      passEscaped += 1;
-                      padEscaped = true;
-                      escSegs.push({ net: 'GND', layer: stubLayer, x1: gp.xMil, y1: gp.yMil, x2: tx, y2: ty, w: 8 });
-                      break;
-                    }
-                  }
-                  await eda.pcb_PrimitiveLine.delete([lid]);
-                }
-              } catch (_) {
-                if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} }
-              }
-            }
-            if (padEscaped) continue;
-
-            // Try 1b: Capped 2-segment 45-deg dogleg into same-layer GND pour (max 2 rebuilds, best clearance first)
-            const doglegPourCands = [];
-            for (const deg of [0, 90, 180, 270]) {
-              const ang0 = (deg * Math.PI) / 180.0;
-              const mx = gp.xMil + 30.0 * Math.cos(ang0);
-              const my = gp.yMil + 30.0 * Math.sin(ang0);
-              for (const bend of [45, -45]) {
-                const ang1 = ((deg + bend) * Math.PI) / 180.0;
-                const ex = mx + 44.0 * Math.cos(ang1);
-                const ey = my + 44.0 * Math.sin(ang1);
-                if (checkSameLayerSegs([[gp.xMil, gp.yMil, mx, my], [mx, my, ex, ey]], 6)) {
-                  doglegPourCands.push({ mx, my, ex, ey, score: pointClearanceScore(ex, ey, false) });
-                }
-              }
-            }
-            doglegPourCands.sort((a, b) => b.score - a.score);
-            for (const { mx, my, ex, ey } of doglegPourCands.slice(0, 2)) {
-              let l1 = null;
-              let l2 = null;
-              try {
-                const o1 = await eda.pcb_PrimitiveLine.create('GND', stubLayer, gp.xMil, gp.yMil, mx, my, 6, false);
-                const o2 = await eda.pcb_PrimitiveLine.create('GND', stubLayer, mx, my, ex, ey, 6, false);
-                if (o1 && o1.getState_PrimitiveId) l1 = o1.getState_PrimitiveId();
-                if (o2 && o2.getState_PrimitiveId) l2 = o2.getState_PrimitiveId();
-                if (l1 && l2) {
-                  const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                  const preNonConn = (preDrc?.violations || []).filter(
-                    (v) =>
-                      v.errorType !== 'No Connection' &&
-                      !/Copper|Pour|Region|Fill/i.test(String(v.obj1Type || '')) &&
-                      !/Copper|Pour|Region|Fill/i.test(String(v.obj2Type || ''))
-                  ).length;
-                  if (preNonConn <= baseErrCount) {
-                    await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-                    const testDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                    const testNonConn = (testDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
-                    const testNoConnCount = (testDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
-                    if (testNonConn <= baseErrCount && testNoConnCount < curNoConnCount) {
-                      escapedCount += 1;
-                      passEscaped += 1;
-                      padEscaped = true;
-                      escSegs.push({ net: 'GND', layer: stubLayer, x1: gp.xMil, y1: gp.yMil, x2: mx, y2: my, w: 6 });
-                      escSegs.push({ net: 'GND', layer: stubLayer, x1: mx, y1: my, x2: ex, y2: ey, w: 6 });
-                      break;
-                    }
-                  }
-                }
-                if (l2) { try { await eda.pcb_PrimitiveLine.delete([l2]); } catch (_) {} }
-                if (l1) { try { await eda.pcb_PrimitiveLine.delete([l1]); } catch (_) {} }
-              } catch (_) {
-                if (l2) { try { await eda.pcb_PrimitiveLine.delete([l2]); } catch (_) {} }
-                if (l1) { try { await eda.pcb_PrimitiveLine.delete([l1]); } catch (_) {} }
-              }
-            }
-            if (padEscaped) continue;
-
-            // Try 2: Same-layer stub + dedicated DRC-compliant GND via straight into opposite/inner reference GND plane
-            // Sorted by maximum Voronoi clearance score (widest open via spot FIRST -> max 4 pour rebuilds!)
-            const clearCands = [];
-            const vDrill = minViaDrillMil;
-            const vDia = minViaDiaMil;
-            const vRad = vDia * 0.5;
-            for (const deg of priorityAnglesDeg) {
-              const ang = (deg * Math.PI) / 180.0;
-              for (const radMil of [76, 92, 60, 46, 36]) {
-                const vx = gp.xMil + radMil * Math.cos(ang);
-                const vy = gp.yMil + radMil * Math.sin(ang);
-                let ok = true;
-                for (const pc of padCache) {
-                  if (pc.id === gp.id) continue;
-                  const dVia = Math.hypot(vx - pc.x, vy - pc.y);
-                  if (dVia < vRad + 10.5) { ok = false; break; }
-                  if ((pc.layer === stubLayer || pc.layer === 12) && pc.net !== 'GND') {
-                    if (ptToSegDist(pc.x, pc.y, gp.xMil, gp.yMil, vx, vy) < 12.0) { ok = false; break; }
-                  }
-                }
-                if (!ok) continue;
-                for (const seg of escSegs) {
-                  const dv = ptToSegDist(vx, vy, seg.x1, seg.y1, seg.x2, seg.y2);
-                  if (dv < vRad + seg.w * 0.5 + (seg.net === 'GND' ? 2.5 : 5.5)) { ok = false; break; }
-                  if (seg.layer === stubLayer && seg.net !== 'GND') {
-                    for (const t of [0.25, 0.5, 0.75]) {
-                      const sx = gp.xMil + t * (vx - gp.xMil);
-                      const sy = gp.yMil + t * (vy - gp.yMil);
-                      if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < 3.5 + seg.w * 0.5 + 5.0) {
-                        ok = false; break;
-                      }
-                    }
-                    if (!ok) break;
-                  }
-                }
-                if (!ok) continue;
-                for (const ev of escVias) {
-                  if (Math.hypot(vx - ev.x, vy - ev.y) < vRad + ev.d * 0.5 + 6.0) { ok = false; break; }
-                }
-                if (ok) {
-                  clearCands.push({ vx, vy, vDrill, vDia, score: pointClearanceScore(vx, vy, true) });
-                  break;
-                }
-              }
-            }
-            clearCands.sort((a, b) => b.score - a.score);
-
-            for (const { vx, vy, vDrill: vDrillC, vDia: vDiaC } of clearCands.slice(0, 4)) {
-              let vid = null;
-              let lid = null;
-              try {
-                const vObj = await eda.pcb_PrimitiveVia.create('GND', vx, vy, vDrillC, vDiaC, 0, null, null, false);
-                if (vObj && vObj.getState_PrimitiveId) vid = vObj.getState_PrimitiveId();
-                const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, gp.xMil, gp.yMil, vx, vy, 7, false);
-                if (lObj && lObj.getState_PrimitiveId) lid = lObj.getState_PrimitiveId();
-                if (vid && lid) {
-                  const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                  const preNonConn = (preDrc?.violations || []).filter(
-                    (v) =>
-                      v.errorType !== 'No Connection' &&
-                      !/Copper|Pour|Region|Fill/i.test(String(v.obj1Type || '')) &&
-                      !/Copper|Pour|Region|Fill/i.test(String(v.obj2Type || ''))
-                  ).length;
-                  if (preNonConn <= baseErrCount) {
-                    await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-                    const testDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
-                    const testNonConn = (testDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
-                    const testNoConnCount = (testDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
-                    if (testNonConn <= baseErrCount && testNoConnCount < curNoConnCount) {
-                      escapedCount += 1;
-                      passEscaped += 1;
-                      padEscaped = true;
-                      escVias.push({ id: vid, net: 'GND', x: vx, y: vy, d: vDiaC });
-                      connectedGndVias.push({ id: vid, net: 'GND', x: vx, y: vy, d: vDiaC });
-                      escSegs.push({ net: 'GND', layer: stubLayer, x1: gp.xMil, y1: gp.yMil, x2: vx, y2: vy, w: 7 });
-                      break;
-                    }
-                  }
-                }
-                if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} }
-                if (vid) { try { await eda.pcb_PrimitiveVia.delete([vid]); } catch (_) {} }
-              } catch (_) {
-                if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} }
-                if (vid) { try { await eda.pcb_PrimitiveVia.delete([vid]); } catch (_) {} }
-              }
+              if (segIds.length) { try { await eda.pcb_PrimitiveLine.delete(segIds); } catch (_) {} dirtyAfterLastRebuild = true; }
+            } catch (_) {
+              if (segIds.length) { try { await eda.pcb_PrimitiveLine.delete(segIds); } catch (_) {} dirtyAfterLastRebuild = true; }
             }
           }
-          if (passEscaped === 0) break;
+          if (padDone) continue;
+
+          // D2: Top 3 non-DRC-failed compliant minVia + stub candidates
+          const d2Cands = buildViaCands(gp).filter((c) => !isDrcFailed(gp.id, c.key)).slice(0, 3);
+          for (const c of d2Cands) {
+            let vid = null;
+            let lid = null;
+            try {
+              const vObj = await eda.pcb_PrimitiveVia.create('GND', c.vx, c.vy, c.vDrill, c.vDia, 0, null, null, false);
+              if (vObj && vObj.getState_PrimitiveId) vid = vObj.getState_PrimitiveId();
+              const lObj = await eda.pcb_PrimitiveLine.create('GND', stubLayer, gp.xMil, gp.yMil, c.vx, c.vy, 7, false);
+              if (lObj && lObj.getState_PrimitiveId) lid = lObj.getState_PrimitiveId();
+              if (vid && lid) {
+                const preDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                drcChecksInDropper += 1;
+                const preNonConn = (preDrc?.violations || []).filter(
+                  (v) => v.errorType !== 'No Connection' && !isCopperFakeViolation(v)
+                ).length;
+                if (preNonConn <= baseErrCount) {
+                  await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+                  pourRebuildsInDropper += 1;
+                  dirtyAfterLastRebuild = false;
+                  const testDrc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+                  drcChecksInDropper += 1;
+                  const testNonConn = (testDrc?.violations || []).filter((v) => v.errorType !== 'No Connection').length;
+                  const testNoConnCount = (testDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
+                  if (testNonConn <= baseErrCount && testNoConnCount < curNoConnCount) {
+                    escapedCount += 1;
+                    latestDrc = testDrc;
+                    const viaRec = { id: vid, net: 'GND', x: c.vx, y: c.vy, d: c.vDia };
+                    escVias.push(viaRec);
+                    connectedGndVias.push(viaRec);
+                    escSegs.push({ net: 'GND', layer: stubLayer, x1: gp.xMil, y1: gp.yMil, x2: c.vx, y2: c.vy, w: 7 });
+                    break;
+                  }
+                }
+              }
+              if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} dirtyAfterLastRebuild = true; }
+              if (vid) { try { await eda.pcb_PrimitiveVia.delete([vid]); } catch (_) {} dirtyAfterLastRebuild = true; }
+            } catch (_) {
+              if (lid) { try { await eda.pcb_PrimitiveLine.delete([lid]); } catch (_) {} dirtyAfterLastRebuild = true; }
+              if (vid) { try { await eda.pcb_PrimitiveVia.delete([vid]); } catch (_) {} dirtyAfterLastRebuild = true; }
+            }
+          }
+        }
+
+        if (dirtyAfterLastRebuild) {
+          await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+          pourRebuildsInDropper += 1;
+          await new Promise((r) => setTimeout(r, 150));
         }
         if (escapedCount > 0) {
-          await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-          await new Promise((r) => setTimeout(r, 400));
-          routingInfo.stages.push({ stage: 'stage3_gnd_escape_dropper', escapedPads: escapedCount, state: 'completed' });
+          routingInfo.stages.push({
+            stage: 'stage3_gnd_escape_dropper',
+            escapedPads: escapedCount,
+            pourRebuilds: pourRebuildsInDropper,
+            drcChecks: drcChecksInDropper,
+            state: 'completed',
+          });
         }
       }
     } catch (_) {}
+    markTime('stage3_gnd_escape_dropper');
   } catch (err) {
     pourResults.push({ layerId: -1, ok: false, error: String(err) });
   }
@@ -1537,7 +1988,9 @@ if (tempKeepoutIds.length) {
 
 // 6. Save PCB to disk and allow persistence to settle
 const saved = await eda.pcb_Document.save();
-await new Promise((r) => setTimeout(r, 2000));
+await new Promise((r) => setTimeout(r, 800));
+markTime('save');
+stageTimingsMs.totalScriptMs = Date.now() - _tStartAll;
 
 return {
   modifiedCount,
@@ -1549,5 +2002,6 @@ return {
   crystalKeepoutCount: crystalKeepoutIds.length,
   viaStats,
   pourResults,
+  stageTimingsMs,
   saved: Boolean(saved),
 };

@@ -505,6 +505,7 @@ class LayoutEngineExecutor:
             "profile": self.profile.profile_name,
             "ruleApplyInfo": res.get("ruleApplyInfo"),
             "stages": routing_info.get("stages") or [],
+            "stageTimingsMs": res.get("stageTimingsMs") or {},
             "diffTuneResults": res.get("diffTuneResults") or [],
             "crystalKeepoutCount": res.get("crystalKeepoutCount", 0),
             "viaStats": res.get("viaStats") or {},
