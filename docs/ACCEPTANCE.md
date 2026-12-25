@@ -25,9 +25,9 @@
 
 | 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 实测结果（Google Gemini 主程规划） |
 | :--- | :--- | :--- | :--- | :--- |
-| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、IPC+焊盘 `34 mil` 电源与 `_ZP_PWR_VBUS` 局域铺铜、去耦地孔与板周缝合地孔 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.0mm`, **`214.98 mm` (-37.3%)**, 遵从率 100%） |
-| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：Stage-1 锁死 `OSC_IN/OUT`、16MHz 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + 6 颗包地过孔围栏 + 4 颗 MCU 腹地地孔 + `_ZP_PWR_VIN` 局域铜皮、`J2` 竖直锁边、L2+L3 溯源 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`232.47 mm` (-36.5%)**, 遵从率 100%） |
-| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、`INNER_2` `3V3` 20H 电源内电层 + `_ZP_PWR_VIN` 局域铜皮 + 15 颗 `SUTURE` 缝合地孔、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`229.97 mm` (-6.1%)**, 19 过孔含 17 地孔, 遵从率 100%） |
+| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、IPC+焊盘 `34 mil` 电源与 `_ZP_PWR_VBUS` 局域铺铜、去耦地孔与板周缝合地孔 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.000 mm`, **`220.96 mm` (-35.5%)**, 施工 **`64.95s` (2.68×)**, 遵从率 100%） |
+| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：Stage-1 锁死 `OSC_IN/OUT`、16MHz 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + 6 颗包地过孔围栏 + 4 颗 MCU 腹地地孔 + `_ZP_PWR_VIN` 局域铜皮、`J2` 竖直锁边、L2+L3 溯源 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`219.16 mm` (-40.1%)**, 施工 **`76.80s` (1.76×)**, 遵从率 100%） |
+| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、`INNER_2` `3V3` 20H 电源内电层 + `_ZP_PWR_VIN` 局域铜皮 + 15 颗 `SUTURE` 缝合地孔、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`231.34 mm` (-5.5%)**, 施工 **`50.32s`**, 19 过孔含 17 地孔, 遵从率 100%） |
 
 ---
 
@@ -46,3 +46,9 @@
   3. 升级 `src/engine/legalizer.py`：修复长条排针侧躺问题（Case 2 `J2` 100% 竖直锁边）、螺帽级安装孔避让、0.25mm 格点对齐、去耦电容 GND 朝外极性与晶振负载电容紧贴 `Y1` 引脚吸附、有序信号链与热源隔离；
   4. 新增 `src/engine/v2_geometry.py` 并重构 `apply_layout_and_route.js`：实现 **Stage 1 高速差分/晶振空板先行 + 原子 DRC/45° 蛇形等长门控并锁定 (`primitiveLock: true`) → Stage 2 默认先信号后电源（`AFTER_SIGNALS`）→ Stage 3 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + 晶振包地过孔围栏 + 去耦/晶振/热/MCU 腹地地孔 + 板周 `SUTURE` 缝合地孔 + Voronoi 最大空隙净距 GND 逃逸**；
   5. 全量复验结果：**29/29 单元测试通过**；3 个真实 `.eprj3` 工程在同一份最终代码下独立重开会话 **3/3 达成原生 `DRC=0`、`未布通=0%`、`约束遵从率=100.0%`**，总走线长度较 V1 分别缩短 **-37.3%**（Case 1 `214.98 mm`、`USB_DIFF = 0.000 mm`）、**-36.5%**（Case 2 `232.47 mm`）、**-6.1%**（Case 3 `229.97 mm`）。
+- **2026-12-25（V2-M2a — 通用多端 AI Agent Workflow + 跨目录原子 CLI + 批量铜皮重建提速）**：
+  1. 新增 `src/paths.py`（CWD 无关包资产解析）与双版本 EDA CLI 自动探测（`lceda-pro` / `easyeda-pro` + `>= 4.1.70` 版本校验），支持克隆仓库与任意外部 PCB 工程目录双场景即插即用；
+  2. 扩展跨客户端遥测（`ProviderName` 新增 `anthropic`/`qwen`/`minimax`/`other`，`RunTelemetry` 与 `benchmark_summary.csv` 新增 `client` 列并支持旧表头无损升级）、修复 `LayoutPlan.power_routing_order` 默认 `None` 严格继承 `engineering_profile.yaml`、并补齐 V2 字段（`ordered_chains`/`power_delivery_plan`/`crystal_protections`/重复 `edge_locks`）语义护栏，同步导出全部 `docs/schemas/*.schema.json`；
+  3. 新增 `zhibu-layout doctor | profile | prepare | validate-plan | build` 五个原子子命令（`src/cli.py` + `pyproject.toml` console script + `run_agent.py` 100% 向后兼容分发）；
+  4. 封装并完成子代理 RED-GREEN 压力实测的通用多端 Skill 包（`.agents/skills/zhibu-layout/` + 逐字节同步的 `.claude/skills/zhibu-layout/` + `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/zhibu-layout.mdc`），覆盖 Codex / Claude Code / Antigravity / Cursor / WorkBuddy / Gemini CLI / Cline；
+  5. 重构 `apply_layout_and_route.js` 批量 GND 逃逸与统一过孔铺铜校验（Pass A 批量正交引脚轴直连 + Pass B/C 全板单次批量重建 + Pass D 未连通焊盘优先兜底），全量通过 **51/51 单元测试** 与 **3/3 `--fail-on-eval-fail` 原子 CLI 独立新会话原生 `DRC=0`** 实测（Case 1 `64.95s` [2.68× 提速]、Case 2 `76.80s` [1.76× 提速，`219.16 mm` 较 V1 -40.1%]、Case 3 `50.32s`，无残留会话与临时目录）。

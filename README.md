@@ -4,7 +4,7 @@
 > 参赛赛道：嘉立创EDA「AI驱动硬件开发工具生态热身赛」—— **AI Agent 赛道（参考方向 3：Layout 工程师 AI 助手）**  
 > 开源协议：MIT License
 
-**智布 Layout（ZonePilot / `zhibu-layout`）** 是一套知识溯源与约束驱动、面向 **嘉立创EDA 专业版 CLI（`lceda-pro`）与 `.eprj3` 原生工程** 的闭环 PCB 布局布线 AI Agent 工作流，支持**单面/双面贴片及 2 层/4 层/多层板**，且全程兼容嘉立创EDA **全在线（`ONLINE`）模式**，可直接依托立创官方元件库完成工程构建与闭环验收。
+**智布 Layout（ZonePilot / `zhibu-layout`）** 是一套知识溯源与约束驱动、面向 **嘉立创EDA 专业版 / EasyEDA Pro CLI（`lceda-pro` / `easyeda-pro`）与 `.eprj3` 原生工程** 的通用多端 AI Agent 闭环 PCB 布局布线工作流（Standard Agent Skill + 原子 CLI），支持 **Codex、Claude Code、Antigravity、Cursor、WorkBuddy、Gemini CLI、Cline** 等主流 AI Agent 零额外 API Key 开箱即用，兼容**单面/双面贴片及 2 层/4 层/多层板**与**全在线（`ONLINE`）模式**。
 
 ---
 
@@ -49,11 +49,16 @@ flowchart LR
 
 ```text
 zhibu-layout/
-├── README.md                       # 项目说明与赛事合规入口
+├── README.md                       # 项目说明、多端 AI Agent 3 步接入与赛事合规入口
+├── AGENTS.md                       # Codex / Antigravity / Gemini CLI / WorkBuddy / OpenCode 仓库入口
+├── CLAUDE.md                       # Claude Code 仓库入口
+├── .agents/skills/zhibu-layout/    # 标准开放 Agent Skill 包（SKILL.md + references/，单一事实来源）
+├── .claude/skills/zhibu-layout/    # Claude Code 镜像 Skill 包（与 .agents 逐字节同步，pytest 防漂移）
+├── .cursor/rules/zhibu-layout.mdc  # Cursor 轻量引导规则
 ├── LICENSE                         # MIT License
-├── pyproject.toml                  # Python 3.11+ 依赖与测试配置
-├── .env.example                    # 5 家模型厂商 API Key 模板
-├── run_agent.py                    # 主 CLI 入口（串联 5 模块、--max-iters、--model、--plan-only、benchmark_summary.csv）
+├── pyproject.toml                  # Python 3.11+ 依赖、zhibu-layout 全局命令与包数据配置
+├── .env.example                    # 5 家模型厂商 API Key 模板（无头/CI API 模式可选）
+├── run_agent.py                    # 统一 CLI 入口（支持原子子命令 + 兼容旧闭环参数）
 ├── config/
 │   ├── engineering_profile.yaml    # 工程师自定义工艺配置（铜厚/温升/焊盘连接/信号电源顺序/晶振保护/过孔与丝印规范）
 │   └── models.yaml                 # Google / DeepSeek / Kimi / OpenAI / GLM 统一配置
@@ -65,16 +70,19 @@ zhibu-layout/
 ├── rules/                          # L1 通用硬件布局规范库
 ├── knowledge_base/                 # L2 本地 Datasheet (MD/PDF) 片段与开源参考案例索引
 ├── src/
+│   ├── cli.py                      # 原子子命令 CLI（doctor / profile / prepare / validate-plan / build）
+│   ├── paths.py                    # 跨工作目录（CWD 无关）资产路径解析器
+│   ├── benchmark_csv.py            # 跨客户端横评 CSV 追加与旧表头无损升级
 │   ├── schemas/                    # Pydantic v2 核心数据契约
-│   ├── bridge/                     # lceda-pro CLI 桥接、mil<->mm 单位换算与 JS 探针脚本
+│   ├── bridge/                     # lceda-pro / easyeda-pro 自动探测、安全 staging 与 JS 探针脚本
 │   ├── parser/                     # 模块 1：工程解析
 │   ├── knowledge/                  # 模块 2：三级漏斗知识检索
 │   ├── llm/                        # 5 家大模型统一适配器
-│   ├── planner/                    # 模块 3：LLM 主程规划器
-│   ├── engine/                     # 模块 4：确定性 Legalizer、写回、路由与铺铜
+│   ├── planner/                    # 模块 3：LLM 主程规划器与全量 V2 语义护栏
+│   ├── engine/                     # 模块 4：确定性 Legalizer、IPC 载流计算、写回、分层锁线路由与批量铺铜
 │   └── evaluator/                  # 模块 5：独立重开会话量化评估
 └── tests/
-    ├── unit/                       # 单元测试
+    ├── unit/                       # 单元测试（51 项全绿）
     └── fixtures/                   # 3 个可运行基准测试工程（case_1 / case_2 / case_3）
 ```
 
@@ -98,16 +106,50 @@ pip install -e ".[dev]"
 Copy-Item .env.example .env
 ```
 
-### 3. 检查 CLI 与运行单元测试
-```powershell
-# 验证嘉立创EDA 专业版 CLI 可用
-lceda-pro doctor
+### 3. 给市面上大多数 AI Agent 使用（3 步接入，免额外 API Key）
 
-# 运行单元测试（当前里程碑自测）
-pytest
+本仓库同时支持 **① 克隆仓库直接打开工作区使用** 和 **② 全局安装 `zhibu-layout` + 导入 Skill 后在任意外部 `.eprj3` 硬件工程目录直接唤起**（对齐嘉立创官方 `easyeda-cli-skill` 体验）：
+
+| AI Agent 客户端 | 仓库内自动发现文件 | 全局个人 Skill 导入目录（支持外部任意 PCB 目录） |
+| :--- | :--- | :--- |
+| **Codex / Antigravity / Gemini CLI / OpenCode** | `AGENTS.md` + `.agents/skills/zhibu-layout/SKILL.md` | 复制 `.agents/skills/zhibu-layout` 到 `~/.agents/skills/zhibu-layout` |
+| **Claude Code** | `CLAUDE.md` + `.claude/skills/zhibu-layout/SKILL.md` | 复制 `.claude/skills/zhibu-layout` 到 `~/.claude/skills/zhibu-layout` |
+| **Cursor** | `.cursor/rules/zhibu-layout.mdc` + `.agents/skills/zhibu-layout/` | 同上，或在规则中引用 `SKILL.md` |
+| **WorkBuddy / Cline / Windsurf 等** | `AGENTS.md` + `.agents/skills/zhibu-layout/SKILL.md` | 导入 `SKILL.md` 与 `references/` 目录，终端直接执行 `zhibu-layout` |
+
+> **一句话让你的 AI Agent 自动完成安装与自检（对标官方 `easyeda-cli-skill` 用法）**：
+>
+> “请在本机克隆或进入 `zhibu-layout` 仓库，执行 `pip install -e ".[dev]"`，把 `.agents/skills/zhibu-layout` 复制到 `~/.agents/skills/zhibu-layout`（如用 Claude Code 同时复制到 `~/.claude/skills/zhibu-layout`），然后运行 `zhibu-layout doctor` 汇报 Python 环境与 `lceda-pro`/`easyeda-pro` 检测结果。”
+
+安装后，直接用自然语言让任意 Agent 操作你的 `.eprj3` 工程，例如：
+- “用 `zhibu-layout` 给 `D:/my_pcb/board.eprj3` 做布局布线并验证独立会话原生 DRC=0。”
+
+### 4. 检查 CLI 与运行单元测试
+```powershell
+# 一键自检 Python 依赖、包资产路径与 lceda-pro / easyeda-pro 版本
+zhibu-layout doctor
+
+# 查看默认硬件工艺档案（或在外部工程目录初始化可编辑副本）
+zhibu-layout profile --show
+zhibu-layout profile --init ./engineering_profile.yaml
+
+# 运行全量单元测试（51 项）
+pytest -v
 ```
 
-### 4. 完整闭环复现命令（3 个可运行基准案例均已实测原生 DRC=0）
+### 5. 原子 CLI 复现命令（客户端原生 Workflow 推荐）
+```powershell
+# 1. 解析 .eprj3 + 三级漏斗知识检索 -> 生成紧凑 prepare_summary.md（含 L3_FALLBACK 提醒）
+zhibu-layout prepare --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --out-dir runs/demo_case1
+
+# 2. <0.2s 离线强 Schema 与语义护栏校验（拦截任何 x_mm/y_mm 坐标与虚构位号）
+zhibu-layout validate-plan --context runs/demo_case1/board_context.json --constraints runs/demo_case1/layout_constraints.json --plan examples/gemini_plans/case1_gemini_plan.json
+
+# 3. 确定性施工 + 独立新会话重开原生 DRC/飞线/preview.png 复验 + 追加跨客户端横评 CSV
+zhibu-layout build --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --context runs/demo_case1/board_context.json --constraints runs/demo_case1/layout_constraints.json --plan examples/gemini_plans/case1_gemini_plan.json --client antigravity --provider google --model gemini-agent --out-dir runs/demo_case1/iter_1
+```
+
+### 6. 兼容旧版单命令闭环与云端 API 模式（适合无头 / CI）
 ```powershell
 # 方式 A：宿主 AI Agent（如 Google Gemini）直接产出零坐标高层规划并执行真闭环（免额外 API Key）
 python run_agent.py --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --planner-mode agent-plan --plan-file examples/gemini_plans/case1_gemini_plan.json --agent-provider google --agent-model gemini-agent --max-iters 1
@@ -128,19 +170,19 @@ python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_
 
 ---
 
-## 五、目标验收表与 V2-M1 硬件工程重构 3/3 原生 DRC=0 实测基准
+## 五、目标验收表与 V2-M2a 通用 Agent Workflow + 提速 3/3 原生 DRC=0 实测基准
 
 详细量化目标、验收方法与各阶段实测状态请见：[**目标验收表（docs/ACCEPTANCE.md）**](docs/ACCEPTANCE.md)。
 
-在 **V2-M1 硬件工程级重构** 中，引入了工程师可配工艺档案 [`config/engineering_profile.yaml`](config/engineering_profile.yaml)（不写死主观工艺偏好）、**IPC-2152/2221 + 焊盘几何/引脚间距联立电源载流计算器**（支持高电流入口**局域高优先级电源铜皮**与细间距阶梯缩颈）、**高速优先锁线分层布线**（Stage 1 差分/晶振空板先行 + 45° 蛇形等长调谐并锁定 → Stage 2 默认“先普通信号、后电源”避免 2 层电源堵路 → Stage 3 晶振顶层禁铺铜/底层禁走线 + 晶振包地过孔围栏 + 去耦/腹地/板周 `SUTURE` 缝合地孔 + Voronoi 最大净距逃逸）。
+在 **V2-M2a** 里程碑中，基于 V2-M1 硬件工程级核心（工程师可配 [`config/engineering_profile.yaml`](config/engineering_profile.yaml)、IPC-2152 + 焊盘几何联立电源载流计算器、Stage 1 高速差分/晶振锁线与 45° 蛇形等长调谐、Stage 2 `AFTER_SIGNALS`、Stage 3 晶振防护与主动地孔），进一步完成了 **批量铜皮重建与统一过孔校验提速**、**跨目录原子子命令 CLI（`doctor`/`profile`/`prepare`/`validate-plan`/`build`）** 以及 **面向主流 AI Agent 的标准 Skill 工作流封装**。
 
-全部 3 个真实 `.eprj3` 基准工程均已通过 `lceda-pro 4.1.128` **独立新会话重开原生 DRC=0** 复验，与 V1 相比总走线长度缩短最高达 **37.3%**，电源主干、差分等长、晶振保护与地孔完整性全面达到硬件工程规范：
+全部 3 个真实 `.eprj3` 基准工程均通过新原子 CLI `prepare → validate-plan → build --fail-on-eval-fail` 在 `lceda-pro 4.1.128` **独立新会话重开原生 DRC=0** 严格复验，单板施工耗时大幅压低（Case 1 提速 **2.68×**、Case 2 提速 **1.76×** 且总走线再缩短至 **219.16 mm / 较 V1 -40.1%**）：
 
-| 基准工程 | 板层 / 贴片模式 | 原生 DRC | 未布通率 | USB 差分等长差 | V1 → **V2-M1 总走线长** | 过孔（含主动地孔/缝合孔） | 约束遵从率 | V2 电源载流与工程防护亮点 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Case 1** `case_1_usb_uart_power`（USB-C + CH340C + AMS1117） | 2L / 单面贴片 | **`0`** | **`0.0%`** | **`0.000 mm`** | `342.81` → **`214.98 mm` (-37.3%)** | `33`（含 `3` 去耦地孔 + `14` 缝合孔） | **`100.0%`** | Stage-1 锁死 USB 差分、`34 mil` `3V3`/`VBUS` 主干、`_ZP_PWR_VBUS` 局域电源铜皮 |
-| **Case 2** `case_2_stm32_minsys`（STM32F103 + 16MHz 晶振 + ME6211） | 2L / 单面贴片 | **`0`** | **`0.0%`** | `N/A` | `365.90` → **`232.47 mm` (-36.5%)** | `59`（含 `6` 晶振围栏 + `3` 晶振回流 + `4` MCU 腹地 + `31` 缝合孔） | **`100.0%`** | Stage-1 锁死 `OSC_IN/OUT`、`Y1` 顶层禁铺铜 + 底层禁走线、`_ZP_PWR_VIN` 局域铜皮、`J2` 100% 竖直锁边 |
-| **Case 3** `case_3_multilayer_dual_side`（ME6211 + LM358 + NE555P DIP-8） | 4L / **双面混装** | **`0`** | **`0.0%`** | `N/A` | `244.80` → **`229.97 mm` (-6.1%)** | `19`（含 `2` 去耦地孔 + `15` 缝合孔） | **`100.0%`** | 4 层 `INNER_2` `3V3` 电源平面（20H 缩进）+ `_ZP_PWR_VIN` 局域电源铜皮、平均去耦距 `1.751 mm` |
+| 基准工程 | 板层 / 贴片模式 | 原生 DRC | 未布通率 | USB 差分等长差 | V1 → **V2-M2a 总走线长** | V2-M1 → **V2-M2a 施工耗时** | 过孔（含主动/缝合孔） | 约束遵从率 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Case 1** `case_1_usb_uart_power`（USB-C + CH340C + AMS1117） | 2L / 单面贴片 | **`0`** | **`0.0%`** | **`0.000 mm`** | `342.81` → **`220.96 mm` (-35.5%)** | `173.9s` → **`64.95s` (2.68×)** | `34`（含 `3` 去耦 + `14` 缝合） | **`100.0%`** |
+| **Case 2** `case_2_stm32_minsys`（STM32F103 + 16MHz 晶振 + ME6211） | 2L / 单面贴片 | **`0`** | **`0.0%`** | `N/A` | `365.90` → **`219.16 mm` (-40.1%)** | `135.1s` → **`76.80s` (1.76×)** | `59`（含 `6` 围栏 + `3` 晶振 + `4` 腹地 + `31` 缝合） | **`100.0%`** |
+| **Case 3** `case_3_multilayer_dual_side`（ME6211 + LM358 + NE555P DIP-8） | 4L / **双面混装** | **`0`** | **`0.0%`** | `N/A` | `244.80` → **`231.34 mm` (-5.5%)** | `58.7s` → **`50.32s` (<60s)** | `19`（含 `2` 去耦 + `15` 缝合） | **`100.0%`** |
 
 ---
 
