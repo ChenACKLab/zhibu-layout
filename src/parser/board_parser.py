@@ -285,6 +285,12 @@ def _classify_component(
 
     if des.startswith(("H", "MH")) or "MOUNT" in text or "HOLE" in text:
         return ("MOUNTING", False)
+    if des.startswith(("F", "PTC", "TVS", "ESD")) or any(
+        k in text
+        for k in ("FUSE", "PTC", "PPTC", "TVS", "ESD", "USBLC", "SRV05", "SMBJ", "SMAJ", "POLY", "TPD2E", "TPD4E", "PESD")
+    ):
+        if not des.startswith("FB"):
+            return ("PROTECTION", False)
     if des.startswith(("J", "P", "CN", "USB", "CON")) or any(
         k in text for k in ("USB", "TYPE-C", "HDR", "HEADER", "CONN", "JACK", "DC-005", "XH", "PH2.0", "SWD")
     ):
@@ -305,11 +311,6 @@ def _classify_component(
         if has_power and has_gnd:
             return ("DECOUPLING_CAP", False)
         return ("PASSIVE", False)
-    if des.startswith(("F", "PTC", "TVS", "ESD")) or any(
-        k in text for k in ("FUSE", "PTC", "PPTC", "TVS", "ESD", "USBLC", "SRV05", "SMBJ", "SMAJ", "POLY")
-    ):
-        if not des.startswith("FB"):
-            return ("PROTECTION", False)
     if des.startswith(("R", "RN", "FB")):
         return ("PASSIVE", False)
     if des.startswith("U"):

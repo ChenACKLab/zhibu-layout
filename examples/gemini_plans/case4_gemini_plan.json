@@ -1,0 +1,227 @@
+{
+  "schema_version": "1.0",
+  "iteration": 1,
+  "design_rationale": "Google Gemini 主程规划（Case 4 2L 高电流 Type-C 防护与供电板）：构建清晰西入东出数据流 + 南侧高电流供电防护链：J1(Type-C) 锁西边朝外，紧接 D1(USBLC6-2SC6 USB ESD/TVS) 直线贯通至居中 U2(CH340C) 保障 USB_DP/USB_DM 同层短直与 0.000mm 调谐；高电流路径严格遵循 J1 -> F1(1206 2A PTC自恢复保险丝) -> C1(10uF) -> U1(AMS1117-3.3) 与南边 5V 大电流辅助排针 J3，VBUS 与 VBUS_PROT 均按 2.0A 启用高优先级局部电源铜皮及 DIRECT_CONNECT 全连接；J2 串口排针锁东边朝外，状态 LED 置于东北角。",
+  "assembly_policy": {
+    "placement_mode": "SINGLE_SIDE_PREFERRED",
+    "primary_side": "TOP",
+    "side_overrides": []
+  },
+  "via_policy": {
+    "minimize_vias": true,
+    "max_vias_per_signal_net": 2,
+    "prefer_same_layer_short_nets": true,
+    "ground_pour_layers": ["TOP", "BOTTOM"]
+  },
+  "zones": [
+    {
+      "zone_id": "Z-USB",
+      "name": "USB-C Input, CC Pull-Downs & ESD Protection",
+      "role": "INTERFACE",
+      "board_region": "WEST",
+      "preferred_side": "TOP",
+      "designators": ["J1", "R1", "R2", "D1"],
+      "adjacent_zones": ["Z-MCU", "Z-PWR"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-PWR",
+      "name": "2A PTC Fuse, Protected 5V Rail, Aux Header & AMS1117-3.3 LDO",
+      "role": "POWER",
+      "board_region": "SOUTH",
+      "preferred_side": "TOP",
+      "designators": ["F1", "C1", "U1", "C2", "J3"],
+      "adjacent_zones": ["Z-USB", "Z-MCU"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-MCU",
+      "name": "CH340C USB-UART Core & 100nF Decoupling",
+      "role": "MCU_CORE",
+      "board_region": "CENTER",
+      "preferred_side": "TOP",
+      "designators": ["U2", "C3", "C4"],
+      "adjacent_zones": ["Z-USB", "Z-IO", "Z-PWR"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-IO",
+      "name": "UART Output Pin Header",
+      "role": "INTERFACE",
+      "board_region": "EAST",
+      "preferred_side": "TOP",
+      "designators": ["J2"],
+      "adjacent_zones": ["Z-MCU"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-MISC",
+      "name": "Power Status LED",
+      "role": "MISC",
+      "board_region": "NORTH_EAST",
+      "preferred_side": "TOP",
+      "designators": ["LED1", "R3"],
+      "adjacent_zones": ["Z-IO", "Z-MCU"],
+      "keep_away_from_zones": []
+    }
+  ],
+  "edge_locks": [
+    {
+      "designator": "J1",
+      "edge": "WEST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "Type-C 插口锁定西侧板边朝外，焊盘直面 D1 ESD 与 CH340C"
+    },
+    {
+      "designator": "J2",
+      "edge": "EAST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "1x4P 串口排针锁定东侧板边朝外，承接 CH340C TXD/RXD 直出"
+    },
+    {
+      "designator": "J3",
+      "edge": "SOUTH",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "5V 2A 大电流辅助供电输出排针锁定南侧板边朝外，紧邻 PTC 保护后级"
+    }
+  ],
+  "decoupling_pairings": [
+    {
+      "capacitor_designator": "C3",
+      "target_ic_designator": "U2",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["16"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C4",
+      "target_ic_designator": "U2",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["4"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C1",
+      "target_ic_designator": "U1",
+      "target_power_net": "VBUS_PROT",
+      "target_pin_numbers": ["3"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.5,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C2",
+      "target_ic_designator": "U1",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["2", "4"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.5,
+      "priority": "P0"
+    }
+  ],
+  "proximity_groups": [],
+  "ordered_chains": [
+    {
+      "chain_id": "PC-USB-ESD",
+      "kind": "HIGH_SPEED",
+      "designators": ["J1", "D1", "U2"],
+      "rationale": "ST USBLC6-2SC6 ESD/TVS 紧贴 Type-C 接口布置于 J1 与 CH340C 之间，静电先泄放再入芯片"
+    },
+    {
+      "chain_id": "PC-VBUS-FUSE",
+      "kind": "POWER_ENTRY",
+      "designators": ["J1", "F1", "C1", "U1"],
+      "rationale": "5V 2A 大电流入口严格按 J1 -> 1206 PTC 自恢复保险丝 F1 -> C1 输入滤波 -> U1 稳压顺序排列"
+    }
+  ],
+  "power_delivery_plan": [
+    {
+      "net_name": "VBUS",
+      "expected_current_a": 2.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["J1", "D1", "F1"],
+      "rationale": "Type-C VBUS 入口 2.0A 通道采用高优先级局部电源铜皮叠加 DIRECT_CONNECT 全连接"
+    },
+    {
+      "net_name": "VBUS_PROT",
+      "expected_current_a": 2.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["F1", "C1", "U1", "J3"],
+      "rationale": "PTC 保险丝后级 5V 2.0A 保护总线采用高优先级局部电源铜皮与 DIRECT_CONNECT 直连 U1 与 J3"
+    },
+    {
+      "net_name": "3V3",
+      "expected_current_a": 0.8,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U1", "C2"],
+      "rationale": "AMS1117 3.3V 主供电采用按焊盘与 IPC 严算的多档加粗主干与细脚颈缩（THERMAL_RELIEF 便于焊接）"
+    }
+  ],
+  "crystal_protections": [],
+  "power_routing_order": "AFTER_SIGNALS",
+  "routing_priorities": [
+    {
+      "rank": 1,
+      "net_or_pair": "USB_DP/USB_DM",
+      "kind": "DIFF_PAIR",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.2,
+      "avoid_vias": true,
+      "notes": "最高优先级同层穿过 D1 直连 CH340C 并执行 45° 等长调谐"
+    },
+    {
+      "rank": 2,
+      "net_or_pair": "VBUS",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.8,
+      "avoid_vias": false,
+      "notes": "2A 输入电源宽铜皮加粗走线"
+    },
+    {
+      "rank": 3,
+      "net_or_pair": "VBUS_PROT",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.8,
+      "avoid_vias": false,
+      "notes": "2A 保险丝后级总线宽铜皮直连 U1 与 J3"
+    },
+    {
+      "rank": 4,
+      "net_or_pair": "3V3",
+      "kind": "POWER",
+      "preferred_layers": ["TOP", "BOTTOM"],
+      "min_width_mm": 0.4,
+      "avoid_vias": false,
+      "notes": "3.3V 主供电网络加粗走线"
+    }
+  ],
+  "constraint_responses": [
+    {"constraint_id": "C-001", "status": "HONORED", "action_taken": "C3/C4 吸附至 U2.16(VCC) 与 U2.4(V3)，C1/C2 紧贴 U1 输入输出引脚"},
+    {"constraint_id": "C-002", "status": "HONORED", "action_taken": "J1 锁西边、J2 锁东边、J3 锁南边均朝外"},
+    {"constraint_id": "C-003", "status": "HONORED", "action_taken": "Legalizer 强制避让四角 4 个 M3 安装孔禁布圆"},
+    {"constraint_id": "C-004", "status": "HONORED", "action_taken": "F1/C1/U1/C2/J3 构成紧凑南侧电源防护岛，2A 通道采用局部铜皮与 DIRECT_CONNECT"},
+    {"constraint_id": "C-005", "status": "HONORED", "action_taken": "通过 PC-USB-ESD 链保持 J1->D1->U2 直线无遮挡差分通道并调谐等长"},
+    {"constraint_id": "C-006", "status": "HONORED", "action_taken": "2 层常规密度板启用 SINGLE_SIDE_PREFERRED 全顶面贴片"},
+    {"constraint_id": "C-007", "status": "HONORED", "action_taken": "TOP 与 BOTTOM 双层 GND 实心铺铜"},
+    {"constraint_id": "C-008", "status": "HONORED", "action_taken": "启用 minimize_vias=true 并按西入东出与南侧电源岛解开飞线"},
+    {"constraint_id": "C-009", "status": "HONORED", "action_taken": "遵循 AMS1117 手册 p.4，C1/C2 紧靠 VIN/VOUT 且南侧预留散热铜皮"},
+    {"constraint_id": "C-010", "status": "HONORED", "action_taken": "遵循 WCH CH340DS1 Section 7.1 (p.9)，C3/C4 100nF 紧贴 VCC(16) 与 V3(4)"},
+    {"constraint_id": "C-011", "status": "HONORED", "action_taken": "遵循 WCH CH340DS1 Section 7.2 (p.10)，USB D+/D- 经 D1 短直接入 U2 并等长屏蔽"},
+    {"constraint_id": "C-012", "status": "HONORED", "action_taken": "采纳开源 CH340C 经典 WEST(USB)->CENTER(CH340C)->EAST(UART) 拓扑并叠加南侧高电流防护岛"}
+  ]
+}

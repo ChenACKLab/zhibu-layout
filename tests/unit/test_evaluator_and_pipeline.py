@@ -142,7 +142,7 @@ def test_agent_plan_rejects_coordinates_and_hallucinations_and_accepts_gemini_ex
     # 3. All shipped Google Gemini plans must pass strict zero-coordinate LayoutPlan schema validation
     plan_dir = Path(__file__).resolve().parents[2] / "examples" / "gemini_plans"
     plan_files = sorted(plan_dir.glob("case*_gemini_plan.json"))
-    assert len(plan_files) == 3
+    assert len(plan_files) == 4
     for pf in plan_files:
         plan = LayoutPlan.model_validate_json(pf.read_text(encoding="utf-8"))
         assert len(plan.zones) >= 3

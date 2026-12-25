@@ -341,6 +341,114 @@ FIXTURE_SPECS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "case_4_typec_fuse_power": {
+        "description": "高电流 Type-C 供电防护与串口板（2层板，52x36mm，USB ESD/TVS USBLC6-2SC6 + 1206 2A PTC自恢复保险丝 + AMS1117-3.3 + CH340C + 5V大电流输出口 + 4xM3安装孔）",
+        "copper_layers": 2,
+        "board_width_mm": 52.0,
+        "board_height_mm": 36.0,
+        "mounting_holes_mm": [
+            {"name": "H1", "x_mm": 3.5, "y_mm": 3.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "H2", "x_mm": 48.5, "y_mm": 3.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "H3", "x_mm": 48.5, "y_mm": 32.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "H4", "x_mm": 3.5, "y_mm": 32.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+        ],
+        "diff_pairs": [
+            {"name": "USB_DIFF", "pos": "USB_DP", "neg": "USB_DM"},
+        ],
+        "components": [
+            # Cluster 1 (Left): USB-C Input, CC Pull-Downs, ESD/TVS & 1206 2A PTC Fuse
+            {
+                "designator": "J1", "lcsc": "C2765186", "sch_x": 120, "sch_y": 540,
+                "init_pcb": {"x_mm": 26.0, "y_mm": 18.0, "rot": 90, "layer": 1},
+                "pins": {
+                    "A1B12": "GND", "B1A12": "GND", "13": "GND", "14": "GND",
+                    "A4B9": "VBUS", "B4A9": "VBUS",
+                    "A5": "CC1", "B5": "CC2",
+                    "A6": "USB_DP", "B6": "USB_DP",
+                    "A7": "USB_DM", "B7": "USB_DM",
+                },
+            },
+            {
+                "designator": "R1", "lcsc": "C25905", "sch_x": 100, "sch_y": 360,
+                "init_pcb": {"x_mm": 38.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "CC1", "2": "GND"},
+            },
+            {
+                "designator": "R2", "lcsc": "C25905", "sch_x": 180, "sch_y": 360,
+                "init_pcb": {"x_mm": 38.0, "y_mm": 24.0, "rot": 0, "layer": 1},
+                "pins": {"1": "CC2", "2": "GND"},
+            },
+            {
+                "designator": "D1", "lcsc": "C7519", "sch_x": 320, "sch_y": 540,
+                "init_pcb": {"x_mm": 40.0, "y_mm": 14.0, "rot": 180, "layer": 1},
+                "pins": {
+                    "1": "USB_DP", "2": "GND", "3": "USB_DM",
+                    "4": "USB_DM", "5": "VBUS", "6": "USB_DP",
+                },
+            },
+            {
+                "designator": "F1", "lcsc": "C883135", "sch_x": 280, "sch_y": 240,
+                "init_pcb": {"x_mm": 42.0, "y_mm": 8.0, "rot": 90, "layer": 1},
+                "pins": {"1": "VBUS", "2": "VBUS_PROT"},
+            },
+            # Cluster 2 (Bottom-Left): Protected 5V Rail -> AMS1117-3.3 LDO & 5V High-Current Aux Output
+            {
+                "designator": "C1", "lcsc": "C15850", "sch_x": 420, "sch_y": 200,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VBUS_PROT", "2": "GND"},
+            },
+            {
+                "designator": "U1", "lcsc": "C6186", "sch_x": 540, "sch_y": 200,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 10.0, "rot": 180, "layer": 1},
+                "pins": {"1": "GND", "2": "3V3", "3": "VBUS_PROT", "4": "3V3"},
+            },
+            {
+                "designator": "C2", "lcsc": "C15850", "sch_x": 660, "sch_y": 200,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            {
+                "designator": "J3", "lcsc": "C124375", "sch_x": 440, "sch_y": 80,
+                "init_pcb": {"x_mm": 22.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VBUS_PROT", "2": "GND"},
+            },
+            # Cluster 3 (Center): CH340C USB-UART Core + Decoupling
+            {
+                "designator": "U2", "lcsc": "C84681", "sch_x": 760, "sch_y": 500,
+                "init_pcb": {"x_mm": 15.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "GND", "2": "UART_TXD", "3": "UART_RXD",
+                    "4": "3V3", "5": "USB_DP", "6": "USB_DM", "16": "3V3",
+                },
+            },
+            {
+                "designator": "C3", "lcsc": "C14663", "sch_x": 700, "sch_y": 340,
+                "init_pcb": {"x_mm": 44.0, "y_mm": 18.0, "rot": 90, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            {
+                "designator": "C4", "lcsc": "C14663", "sch_x": 820, "sch_y": 340,
+                "init_pcb": {"x_mm": 44.0, "y_mm": 23.0, "rot": 90, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            # Cluster 4 (Right): UART Header & Power LED
+            {
+                "designator": "J2", "lcsc": "C54620387", "sch_x": 1160, "sch_y": 500,
+                "init_pcb": {"x_mm": 28.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND", "3": "UART_TXD", "4": "UART_RXD"},
+            },
+            {
+                "designator": "R3", "lcsc": "C21190", "sch_x": 1120, "sch_y": 260,
+                "init_pcb": {"x_mm": 20.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "LED_PWR_A"},
+            },
+            {
+                "designator": "LED1", "lcsc": "C2286", "sch_x": 1200, "sch_y": 260,
+                "init_pcb": {"x_mm": 25.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "LED_PWR_A", "2": "GND"},
+            },
+        ],
+    },
 }
 
 BUILD_JS = r"""

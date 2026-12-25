@@ -208,3 +208,13 @@ def test_parser_resolves_template_names_and_active_copper_layers_only() -> None:
     assert net_map["LED_PWR_A"] == "SIGNAL"
 
 
+def test_protection_devices_usblc6_and_ptc_fuse_never_misclassify_as_edge_connector() -> None:
+    from src.parser.board_parser import _classify_component
+
+    cat_d1, edge_d1 = _classify_component("D1", "USBLC6-2SC6", "SOT-23-6L", [], {})
+    cat_f1, edge_f1 = _classify_component("F1", "BSMD1206-200-12V", "F1206", [], {})
+    assert (cat_d1, edge_d1) == ("PROTECTION", False)
+    assert (cat_f1, edge_f1) == ("PROTECTION", False)
+
+
+
