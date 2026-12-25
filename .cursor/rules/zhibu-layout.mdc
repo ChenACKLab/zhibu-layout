@@ -1,0 +1,22 @@
+---
+description: Trigger when laying out, routing, or fixing DRC/ratlines on JLCEDA Pro / EasyEDA Pro (.eprj3) PCB projects using zhibu-layout.
+globs:
+  - "**/*.eprj3"
+  - "**/layout_plan*.json"
+  - "**/engineering_profile*.yaml"
+alwaysApply: false
+---
+
+# zhibu-layout Cursor Workflow Rule
+
+For any JLCEDA Pro / EasyEDA Pro (`.eprj3`) PCB layout, routing, or DRC task:
+
+1. Read and follow `.agents/skills/zhibu-layout/SKILL.md` (canonical workflow) and its `references/plan-schema-guide.md` & `references/engineering-profile-guide.md`.
+2. Execute the deterministic atomic workflow via terminal:
+   - `zhibu-layout doctor`
+   - `zhibu-layout profile --show`
+   - `zhibu-layout prepare --project <board.eprj3> --out-dir <run_dir>`
+   - Author zero-coordinate `<run_dir>/layout_plan_iter1.json` (never include `x_mm`/`y_mm`)
+   - `zhibu-layout validate-plan --context ... --constraints ... --plan ...`
+   - `zhibu-layout build --project <board.eprj3> ... --client cursor --model <your-model> --out-dir <run_dir>/iter_1`
+3. Inspect both `eval_report.json` (`reopened_in_fresh_session=true`, `drc_error_count=0`, `unrouted_ratlines=0`) and `preview.png` before declaring PASS. Report every `L3_FALLBACK` notice honestly without fabricating datasheet pages.
