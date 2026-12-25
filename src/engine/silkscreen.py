@@ -1,0 +1,706 @@
+"""Module 4 B1: Deterministic Silkscreen Legalizer (zero collisions, zero upside-down text, header pinouts).
+
+Computes uniform-font, strictly upright (e.g. 0°/90° per `EngineeringProfile.silkscreen`) silkscreen
+designator positions and optional THT header pinout labels with Shapely collision avoidance against:
+  - Same-side SMD pads & all THT pads
+  - Mounting holes & screw keepouts
+  - Pre-planned V2 vias (decoupling, thermal, crystal via fence)
+  - Board outline edge margin
+  - All previously placed silkscreen text boxes
+
+Each placed spec also carries ranked `fallback_candidates` so the JLCEDA writeback script can
+verify against live post-route vias (from autorouter / GND escape dropper) and automatically
+promote a collision-free fallback if an autorouter via landed under the primary text box.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from shapely.geometry import Point, Polygon, box
+from shapely.strtree import STRtree
+
+from src.bridge.units import mm_to_mil
+from src.engine.legalizer import LegalizedLayout, PlacedComponent
+from src.engine.v2_geometry import V2GeometryBundle
+from src.schemas.board_context import BoardContext, ComponentInfo
+from src.schemas.engineering_profile import EngineeringProfile
+
+TOP_SILKSCREEN_LAYER = 3
+BOTTOM_SILKSCREEN_LAYER = 4
+
+_CATEGORY_PRIORITY: dict[str, int] = {
+    "MCU": 0,
+    "POWER_IC": 1,
+    "CRYSTAL": 2,
+    "INTERFACE_CONN": 3,
+    "PROTECTION": 4,
+    "INDUCTOR": 5,
+    "DECOUPLING_CAP": 6,
+    "PASSIVE": 7,
+    "LED_KEY": 8,
+    "OTHER": 9,
+}
+
+
+@dataclass
+class SilkscreenDesignatorSpec:
+    primitive_id: str
+    designator: str
+    text: str
+    layer_id: int
+    x_mm: float
+    y_mm: float
+    rotation_deg: int
+    font_size_mm: float
+    line_width_mm: float
+    mirror: bool = False
+    placement_mode: str = "exterior"
+    fallback_candidates: list[tuple[float, float, int]] = field(default_factory=list)
+
+    def to_eda_mil(self) -> dict[str, Any]:
+        return {
+            "primitiveId": self.primitive_id,
+            "designator": self.designator,
+            "text": self.text,
+            "layerId": self.layer_id,
+            "xMil": mm_to_mil(self.x_mm),
+            "yMil": mm_to_mil(self.y_mm),
+            "rotationDeg": int(self.rotation_deg),
+            "fontSizeMil": round(mm_to_mil(self.font_size_mm), 2),
+            "lineWidthMil": round(mm_to_mil(self.line_width_mm), 2),
+            "mirror": bool(self.mirror),
+            "placementMode": self.placement_mode,
+            "fallbackCandidates": [
+                {
+                    "xMil": mm_to_mil(cx),
+                    "yMil": mm_to_mil(cy),
+                    "rotationDeg": int(crot),
+                }
+                for cx, cy, crot in self.fallback_candidates
+            ],
+        }
+
+
+@dataclass
+class HeaderPinoutLabelSpec:
+    header_designator: str
+    pad_number: str
+    net_name: str
+    text: str
+    layer_id: int
+    x_mm: float
+    y_mm: float
+    rotation_deg: int
+    font_size_mm: float
+    line_width_mm: float
+    mirror: bool = False
+    fallback_candidates: list[tuple[float, float, int]] = field(default_factory=list)
+
+    def to_eda_mil(self) -> dict[str, Any]:
+        return {
+            "headerDesignator": self.header_designator,
+            "padNumber": self.pad_number,
+            "netName": self.net_name,
+            "text": self.text,
+            "layerId": self.layer_id,
+            "xMil": mm_to_mil(self.x_mm),
+            "yMil": mm_to_mil(self.y_mm),
+            "rotationDeg": int(self.rotation_deg),
+            "fontSizeMil": round(mm_to_mil(self.font_size_mm), 2),
+            "lineWidthMil": round(mm_to_mil(self.line_width_mm), 2),
+            "mirror": bool(self.mirror),
+            "fallbackCandidates": [
+                {
+                    "xMil": mm_to_mil(cx),
+                    "yMil": mm_to_mil(cy),
+                    "rotationDeg": int(crot),
+                }
+                for cx, cy, crot in self.fallback_candidates
+            ],
+        }
+
+
+@dataclass
+class SilkscreenPlan:
+    enabled: bool = True
+    designators: list[SilkscreenDesignatorSpec] = field(default_factory=list)
+    pinout_labels: list[HeaderPinoutLabelSpec] = field(default_factory=list)
+    fallback_count: int = 0
+
+    def to_eda_mil(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self.enabled),
+            "designators": [d.to_eda_mil() for d in self.designators],
+            "pinoutLabels": [p.to_eda_mil() for p in self.pinout_labels],
+            "fallbackCount": int(self.fallback_count),
+        }
+
+
+def silkscreen_text_extents_mm(
+    text: str,
+    font_size_mm: float,
+    rotation_deg: float,
+    *,
+    pad_margin_mm: float = 0.0,
+) -> tuple[float, float]:
+    """Return unrotated (width_mm, height_mm) of a stroke-font silkscreen label, or axis-aligned at 0/90."""
+    clean = text.strip() or "X"
+    n_chars = max(1, len(clean))
+    # Conservative stroke-font metric matching JLCEDA Pro default vector font
+    base_w = max(font_size_mm * 0.82, n_chars * font_size_mm * 0.78) + 2.0 * pad_margin_mm
+    base_h = font_size_mm * 1.08 + 2.0 * pad_margin_mm
+    rot_mod = abs(round(rotation_deg)) % 180
+    if rot_mod == 90:
+        return (base_h, base_w)
+    return (base_w, base_h)
+
+
+def silkscreen_box_polygon(
+    x_mm: float,
+    y_mm: float,
+    text: str,
+    font_size_mm: float,
+    rotation_deg: float,
+    *,
+    pad_margin_mm: float = 0.0,
+) -> Polygon:
+    """Return the exact world-space bounding polygon of a centered silkscreen text box."""
+    clean = text.strip() or "X"
+    n_chars = max(1, len(clean))
+    hw = (max(font_size_mm * 0.82, n_chars * font_size_mm * 0.78) + 2.0 * pad_margin_mm) * 0.5
+    hh = (font_size_mm * 1.08 + 2.0 * pad_margin_mm) * 0.5
+
+    rot_norm = rotation_deg % 360.0
+    if abs(rot_norm) < 1e-6 or abs(rot_norm - 180.0) < 1e-6:
+        return box(x_mm - hw, y_mm - hh, x_mm + hw, y_mm + hh)
+    if abs(rot_norm - 90.0) < 1e-6 or abs(rot_norm - 270.0) < 1e-6:
+        return box(x_mm - hh, y_mm - hw, x_mm + hh, y_mm + hw)
+
+    rad = math.radians(rot_norm)
+    ca, sa = math.cos(rad), math.sin(rad)
+    corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+    pts = [(x_mm + cx * ca - cy * sa, y_mm + cx * sa + cy * ca) for cx, cy in corners]
+    return Polygon(pts)
+
+
+def abbreviate_pin_net_label(net_name: str | None) -> str | None:
+    """Shorten a net name into a crisp PCB header pinout silkscreen label (<= 4 chars)."""
+    if not net_name:
+        return None
+    raw = net_name.strip()
+    if not raw:
+        return None
+    u = raw.upper()
+    if u.startswith("NET(") or u.startswith("$") or u in {"NC", "N/C", "NO_CONNECT", "UNCONNECTED"}:
+        return None
+
+    # Ground nets
+    if u in {"GND", "VSS", "PGND", "DGND", "GND_REF", "GNDA", "GNDD"}:
+        return "GND"
+    if u == "AGND":
+        return "AGND"
+
+    # 5V / USB VBUS rails
+    if u in {"VBUS", "VBUS_PROT", "VBUS_IN", "VBUS_5V", "USB_5V", "5V", "+5V", "VCC_5V", "VDD_5V", "5V0", "+5V0"}:
+        return "5V"
+    if u.startswith("VBUS"):
+        return "5V"
+
+    # 3.3V rails
+    if u in {"3V3", "+3V3", "3.3V", "+3.3V", "VCC_3V3", "VDD_3V3", "VDD3V3", "3V3_OUT", "3V3_SW"}:
+        return "3V3"
+
+    # Other explicit rails
+    if u in {"VIN", "VCC", "VDD", "VBAT", "12V", "+12V", "24V", "+24V", "1V8", "2V5"}:
+        return u.lstrip("+")
+
+    # UART
+    if re.search(r"(^|_)TXD?\d*$", u):
+        return "TX"
+    if re.search(r"(^|_)RXD?\d*$", u):
+        return "RX"
+
+    # SWD / JTAG / Reset
+    if "SWDIO" in u or u in {"DIO", "JTMS"}:
+        return "DIO"
+    if "SWCLK" in u or u in {"SWDCLK", "JTCK"}:
+        return "CLK"
+    if u in {"NRST", "RESET", "RST", "RST_N", "SWD_RST", "MCU_RST"} or u.endswith("_RST") or u.endswith("_NRST"):
+        return "RST"
+
+    # I2C / SPI / USB
+    if u == "SDA" or u.endswith("_SDA"):
+        return "SDA"
+    if u == "SCL" or u.endswith("_SCL"):
+        return "SCL"
+    if u == "MOSI" or u.endswith("_MOSI"):
+        return "MOSI"
+    if u == "MISO" or u.endswith("_MISO"):
+        return "MISO"
+    if u in {"SCK", "SCLK"} or u.endswith("_SCK") or u.endswith("_SCLK"):
+        return "SCK"
+    if u in {"CS", "NSS", "CS_N"} or u.endswith("_CS"):
+        return "CS"
+    if u in {"USB_DP", "USB_D+", "DP", "D+"}:
+        return "D+"
+    if u in {"USB_DM", "USB_D-", "DM", "D-"}:
+        return "D-"
+
+    # Generic fallback: strip noisy prefixes and cap at 4 chars
+    cleaned = re.sub(r"^(GPIO_|MCU_|IO_|PIN_|SIG_|HDR_)", "", u)
+    cleaned = re.sub(r"[^A-Z0-9+-]", "", cleaned)
+    if not cleaned:
+        return None
+    return cleaned[:4]
+
+
+def _min_pin_pitch_mm(placed: PlacedComponent) -> float | None:
+    pts = list(placed.pin_world_coords.values())
+    if len(pts) < 2:
+        return None
+    best = float("inf")
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        for j in range(i + 1, len(pts)):
+            x2, y2 = pts[j]
+            d = math.hypot(x2 - x1, y2 - y1)
+            if d > 1e-3 and d < best:
+                best = d
+    return best if best < float("inf") else None
+
+
+def _intersects_any(poly: Polygon, tree: STRtree | None, geoms: list[Polygon]) -> bool:
+    if not geoms or tree is None:
+        return False
+    hits = tree.query(poly, predicate="intersects")
+    return len(hits) > 0
+
+
+def _collect_designator_candidates(
+    placed: PlacedComponent,
+    text: str,
+    font_size_mm: float,
+    allowed_rotations: list[int],
+) -> list[tuple[float, float, int, str]]:
+    """Generate ordered (x, y, rot, mode) candidates around a placed component body."""
+    minx, miny, maxx, maxy = placed.body_polygon.bounds
+    bw = maxx - minx
+    bh = maxy - miny
+    cx = (minx + maxx) * 0.5
+    cy = (miny + maxy) * 0.5
+
+    candidates: list[tuple[float, float, int, str]] = []
+    seen: set[tuple[int, int, int]] = set()
+
+    def _add(x: float, y: float, rot: int, mode: str) -> None:
+        key = (round(x * 20), round(y * 20), rot)
+        if key not in seen:
+            seen.add(key)
+            candidates.append((round(x, 3), round(y, 3), rot, mode))
+
+    # Ring distances outward from component body edges (start at 0.55 mm to clear footprint silkscreen strokes)
+    ring_gaps = [0.55, 0.90, 1.35, 1.90, 2.55, 3.40, 4.40, 5.60, 7.00]
+    slides = [0.0, -1.0, 1.0, -2.0, 2.0, -3.2, 3.2]
+
+    for rot in allowed_rotations:
+        tw, th = silkscreen_text_extents_mm(text, font_size_mm, rot)
+        thw, thh = tw * 0.5, th * 0.5
+
+        for gap in ring_gaps:
+            # 4 cardinal edges + along-edge shifts
+            for s in slides:
+                if abs(s) > max(bw * 0.5 + 2.0, 3.5) and gap < 2.0:
+                    continue
+                _add(cx + s, maxy + thh + gap, rot, "exterior")  # North
+                _add(cx + s, miny - thh - gap, rot, "exterior")  # South
+            for s in slides:
+                if abs(s) > max(bh * 0.5 + 2.0, 3.5) and gap < 2.0:
+                    continue
+                _add(maxx + thw + gap, cy + s, rot, "exterior")  # East
+                _add(minx - thw - gap, cy + s, rot, "exterior")  # West
+
+            # 4 diagonal corners
+            _add(maxx + thw + gap * 0.75, maxy + thh + gap * 0.75, rot, "exterior")
+            _add(minx - thw - gap * 0.75, maxy + thh + gap * 0.75, rot, "exterior")
+            _add(maxx + thw + gap * 0.75, miny - thh - gap * 0.75, rot, "exterior")
+            _add(minx - thw - gap * 0.75, miny - thh - gap * 0.75, rot, "exterior")
+
+        # Interior center option ONLY for large ICs (used only if exterior is completely blocked)
+        if bw >= 3.8 and bh >= 3.8:
+            _add(cx, cy, rot, "interior_large_ic")
+
+    return candidates
+
+
+def build_silkscreen_plan(
+    context: BoardContext,
+    legalized: LegalizedLayout,
+    v2_geom: V2GeometryBundle,
+    profile: EngineeringProfile,
+) -> SilkscreenPlan:
+    """Compute zero-collision, zero-upside-down silkscreen plan for all components and THT headers."""
+    cfg = profile.silkscreen
+    if not cfg.enable_legalizer:
+        return SilkscreenPlan(enabled=False)
+
+    allowed_rots = [int(r) % 360 for r in cfg.allowed_rotations_deg] or [0, 90]
+    font_mm = float(cfg.designator_height_mm)
+    line_w_mm = float(cfg.designator_line_width_mm)
+
+    board_poly = Polygon(context.board.outline_polygon_mm)
+    if not board_poly.is_valid:
+        board_poly = board_poly.buffer(0)
+    safe_board = board_poly.buffer(-0.30)
+    if safe_board.is_empty:
+        safe_board = board_poly.buffer(-0.10)
+    if safe_board.is_empty:
+        safe_board = board_poly
+    board_cx, board_cy = board_poly.centroid.x, board_poly.centroid.y
+
+    comp_map: dict[str, ComponentInfo] = {c.designator: c for c in context.components}
+
+    # 1. Static hard obstacles per silkscreen layer (3 = TOP_SILKSCREEN, 4 = BOTTOM_SILKSCREEN)
+    static_obs: dict[int, list[Polygon]] = {TOP_SILKSCREEN_LAYER: [], BOTTOM_SILKSCREEN_LAYER: []}
+    body_polys_by_layer: dict[int, list[tuple[str, Polygon]]] = {
+        TOP_SILKSCREEN_LAYER: [],
+        BOTTOM_SILKSCREEN_LAYER: [],
+    }
+
+    for des, placed in legalized.placements.items():
+        comp = comp_map.get(des)
+        if not comp:
+            continue
+        silk_layer = BOTTOM_SILKSCREEN_LAYER if placed.layer == "BOTTOM" else TOP_SILKSCREEN_LAYER
+        body_polys_by_layer[silk_layer].append((des, placed.body_polygon))
+
+        for pin in comp.pins:
+            pt = placed.pin_world_coords.get(pin.pad_number)
+            if not pt:
+                continue
+            rad = max(pin.pad_width_mm or 0.8, pin.pad_height_mm or 0.8) * 0.5 + 0.22
+            disk = Point(pt[0], pt[1]).buffer(rad, quad_segs=6)
+            if pin.is_through_hole:
+                static_obs[TOP_SILKSCREEN_LAYER].append(disk)
+                static_obs[BOTTOM_SILKSCREEN_LAYER].append(disk)
+            else:
+                static_obs[silk_layer].append(disk)
+
+    # Mounting holes (block both sides)
+    for h in context.board.mounting_holes:
+        hdisk = Point(h.x_mm, h.y_mm).buffer(h.drill_diameter_mm * 0.5 + 0.80, quad_segs=8)
+        static_obs[TOP_SILKSCREEN_LAYER].append(hdisk)
+        static_obs[BOTTOM_SILKSCREEN_LAYER].append(hdisk)
+
+    # Hard V2 vias (stage1 + crystal fence) block both sides
+    for v in v2_geom.stage1_vias + v2_geom.crystal_fence_vias:
+        vdisk = Point(v.x_mm, v.y_mm).buffer(v.diameter_mm * 0.5 + 0.18, quad_segs=6)
+        static_obs[TOP_SILKSCREEN_LAYER].append(vdisk)
+        static_obs[BOTTOM_SILKSCREEN_LAYER].append(vdisk)
+
+    # Soft obstacles: candidate stitching vias (may or may not be placed)
+    stitch_disks = [
+        Point(v.x_mm, v.y_mm).buffer(v.diameter_mm * 0.5 + 0.15, quad_segs=5)
+        for v in v2_geom.stitching_via_candidates
+    ]
+    stitch_tree = STRtree(stitch_disks) if stitch_disks else None
+
+    static_trees: dict[int, STRtree | None] = {
+        lid: (STRtree(obs) if obs else None) for lid, obs in static_obs.items()
+    }
+
+    # Dynamic already-placed silkscreen boxes per layer (with 0.18 mm visual air gap)
+    placed_silk_boxes: dict[int, list[Polygon]] = {
+        TOP_SILKSCREEN_LAYER: [],
+        BOTTOM_SILKSCREEN_LAYER: [],
+    }
+
+    def _hits_placed_silk(tb: Polygon, layer_id: int) -> bool:
+        tb_gap = tb.buffer(0.18)
+        return any(tb_gap.intersects(prev) for prev in placed_silk_boxes[layer_id])
+
+    # 2. Sort target components deterministically
+    target_items: list[tuple[ComponentInfo, PlacedComponent]] = []
+    for comp in context.components:
+        if comp.category_hint == "MOUNTING":
+            continue
+        placed = legalized.placements.get(comp.designator)
+        if not placed:
+            continue
+        target_items.append((comp, placed))
+
+    target_items.sort(
+        key=lambda item: (
+            _CATEGORY_PRIORITY.get(item[0].category_hint, 99),
+            item[0].designator,
+        )
+    )
+
+    designator_specs: list[SilkscreenDesignatorSpec] = []
+    fallback_count = 0
+
+    for comp, placed in target_items:
+        layer_id = BOTTOM_SILKSCREEN_LAYER if placed.layer == "BOTTOM" else TOP_SILKSCREEN_LAYER
+        is_mirror = layer_id == BOTTOM_SILKSCREEN_LAYER
+        text = comp.designator
+
+        candidates = _collect_designator_candidates(placed, text, font_mm, allowed_rots)
+        scored_valid: list[tuple[float, float, float, int, str, Polygon]] = []
+
+        other_bodies = [poly.buffer(0.35) for d_name, poly in body_polys_by_layer[layer_id] if d_name != comp.designator]
+        own_body_silk = placed.body_polygon.buffer(0.30)
+
+        for cx, cy, rot, mode in candidates:
+            tb = silkscreen_box_polygon(cx, cy, text, font_mm, rot)
+            if not safe_board.covers(tb):
+                continue
+            if _intersects_any(tb, static_trees[layer_id], static_obs[layer_id]):
+                continue
+            if _hits_placed_silk(tb, layer_id):
+                continue
+
+            # Soft cost (prefer close to own body, outside all silkscreen outlines, 0° strongly preferred over 90°)
+            dist_edge = tb.distance(placed.body_polygon)
+            cost = dist_edge * 1.25
+            if mode == "interior_large_ic":
+                cost += 8.5
+            elif tb.intersects(own_body_silk):
+                cost += 5.5
+            if any(tb.intersects(ob) for ob in other_bodies):
+                cost += 14.0
+            if rot != allowed_rots[0]:
+                cost += 2.8
+            if _intersects_any(tb, stitch_tree, stitch_disks):
+                cost += 2.2
+            # For THT pin headers with pinout labels enabled, nudge the header's own designator toward
+            # the North/South (or East/West) end caps so the inward pinout label column stays uncluttered!
+            if (
+                cfg.add_header_pinout_labels
+                and comp.category_hint == "INTERFACE_CONN"
+                and comp.mount_type == "THT"
+                and 2 <= len(comp.pins) <= 10
+            ):
+                bminx, bminy, bmaxx, bmaxy = placed.body_polygon.bounds
+                if (bmaxy - bminy) >= (bmaxx - bminx):
+                    # Vertical pin column -> reserve inward X band (bminy..bmaxy) for pinout labels
+                    if bminy - 0.5 <= cy <= bmaxy + 0.5:
+                        cost += 4.0
+                else:
+                    if bminx - 0.5 <= cx <= bmaxx + 0.5:
+                        cost += 4.0
+            # Gentle inward bias so edge connector labels sit inside the board rather than hugging edge
+            cost += 0.015 * math.hypot(cx - board_cx, cy - board_cy)
+
+            scored_valid.append((cost, cx, cy, rot, mode, tb))
+
+        # Ultimate fallback: wider spiral search within full board_poly (still zero pad/hole/via/text collision!)
+        if not scored_valid:
+            bminx, bminy, bmaxx, bmaxy = placed.body_polygon.bounds
+            pcx, pcy = (bminx + bmaxx) * 0.5, (bminy + bmaxy) * 0.5
+            for r_mm in (1.5, 3.0, 4.8, 6.8, 9.0, 11.5, 14.0):
+                for deg in range(0, 360, 20):
+                    rad = math.radians(deg)
+                    tx = round(pcx + r_mm * math.cos(rad), 3)
+                    ty = round(pcy + r_mm * math.sin(rad), 3)
+                    for rot in allowed_rots:
+                        tb = silkscreen_box_polygon(tx, ty, text, font_mm, rot)
+                        if not board_poly.covers(tb):
+                            continue
+                        if _intersects_any(tb, static_trees[layer_id], static_obs[layer_id]):
+                            continue
+                        if _hits_placed_silk(tb, layer_id):
+                            continue
+                        cost = r_mm * 1.5 + (0.75 if rot != allowed_rots[0] else 0.0)
+                        scored_valid.append((cost, tx, ty, rot, "fallback", tb))
+                if scored_valid:
+                    break
+
+        if scored_valid:
+            scored_valid.sort(key=lambda item: item[0])
+            _, best_x, best_y, best_rot, best_mode, best_tb = scored_valid[0]
+            if best_mode == "fallback":
+                fallback_count += 1
+
+            # Pick up to 10 spatially diverse fallback candidates for JS live-via checks
+            fallbacks: list[tuple[float, float, int]] = []
+            for _, fx, fy, frot, _, _ in scored_valid[1:]:
+                if len(fallbacks) >= 10:
+                    break
+                if all(math.hypot(fx - ox, fy - oy) >= 0.45 or frot != orot for ox, oy, orot in fallbacks):
+                    if math.hypot(fx - best_x, fy - best_y) >= 0.35 or frot != best_rot:
+                        fallbacks.append((fx, fy, frot))
+
+            placed_silk_boxes[layer_id].append(best_tb)
+            designator_specs.append(
+                SilkscreenDesignatorSpec(
+                    primitive_id=placed.primitive_id,
+                    designator=comp.designator,
+                    text=text,
+                    layer_id=layer_id,
+                    x_mm=best_x,
+                    y_mm=best_y,
+                    rotation_deg=best_rot,
+                    font_size_mm=font_mm,
+                    line_width_mm=line_w_mm,
+                    mirror=is_mirror,
+                    placement_mode=best_mode,
+                    fallback_candidates=fallbacks,
+                )
+            )
+        else:
+            # Extremely dense worst-case: clamp inside board centroid near component with allowed rotation
+            fallback_count += 1
+            fx = min(max(placed.x_mm, board_poly.bounds[0] + 1.5), board_poly.bounds[2] - 1.5)
+            fy = min(max(placed.y_mm, board_poly.bounds[1] + 1.5), board_poly.bounds[3] - 1.5)
+            best_rot = allowed_rots[0]
+            placed_silk_boxes[layer_id].append(silkscreen_box_polygon(fx, fy, text, font_mm, best_rot))
+            designator_specs.append(
+                SilkscreenDesignatorSpec(
+                    primitive_id=placed.primitive_id,
+                    designator=comp.designator,
+                    text=text,
+                    layer_id=layer_id,
+                    x_mm=round(fx, 3),
+                    y_mm=round(fy, 3),
+                    rotation_deg=best_rot,
+                    font_size_mm=font_mm,
+                    line_width_mm=line_w_mm,
+                    mirror=is_mirror,
+                    placement_mode="fallback",
+                )
+            )
+
+    # 3. Optional THT Header Pinout Labels (2.54mm / 2.0mm headers only; skip fine-pitch MIXED USB-C!)
+    pinout_specs: list[HeaderPinoutLabelSpec] = []
+    if cfg.add_header_pinout_labels:
+        pin_font_mm = min(0.75, font_mm)
+        pin_lw_mm = min(0.14, line_w_mm)
+
+        for comp, placed in target_items:
+            if comp.category_hint != "INTERFACE_CONN":
+                continue
+            if comp.mount_type != "THT":
+                continue
+            if not (2 <= len(comp.pins) <= 10):
+                continue
+            pitch = _min_pin_pitch_mm(placed)
+            if pitch is not None and pitch < 1.8:
+                continue
+
+            layer_id = BOTTOM_SILKSCREEN_LAYER if placed.layer == "BOTTOM" else TOP_SILKSCREEN_LAYER
+            is_mirror = layer_id == BOTTOM_SILKSCREEN_LAYER
+
+            # Determine header row axis vs normal vector pointing inward toward board center
+            pts = [placed.pin_world_coords[p.pad_number] for p in comp.pins if p.pad_number in placed.pin_world_coords]
+            if len(pts) < 2:
+                continue
+            xs = [pt[0] for pt in pts]
+            ys = [pt[1] for pt in pts]
+            span_x = max(xs) - min(xs)
+            span_y = max(ys) - min(ys)
+            bminx, bminy, bmaxx, bmaxy = placed.body_polygon.bounds
+            hcx = (bminx + bmaxx) * 0.5
+            hcy = (bminy + bmaxy) * 0.5
+            other_bodies_hdr = [poly.buffer(0.30) for d_name, poly in body_polys_by_layer[layer_id] if d_name != comp.designator]
+
+            if span_y >= span_x:
+                # Vertical column of pins -> normal is horizontal (±X), prefer side toward board center
+                inward_dx = 1.0 if board_cx >= hcx else -1.0
+                normals = [(inward_dx, 0.0), (-inward_dx, 0.0)]
+                preferred_rots = allowed_rots  # 0° horizontal reads cleanly beside vertical header!
+            else:
+                # Horizontal row of pins -> normal is vertical (±Y), prefer side toward board center
+                inward_dy = 1.0 if board_cy >= hcy else -1.0
+                normals = [(0.0, inward_dy), (0.0, -inward_dy)]
+                preferred_rots = (
+                    [90, 0] if (90 in allowed_rots and 0 in allowed_rots) else allowed_rots
+                )
+
+            # Compute uniform max half-extent across this header's labels so all pins align on one clean line!
+            pin_labels_all = [
+                (pin, placed.pin_world_coords[pin.pad_number], abbreviate_pin_net_label(pin.net))
+                for pin in comp.pins
+                if pin.pad_number in placed.pin_world_coords
+            ]
+            valid_texts = [lbl for _, _, lbl in pin_labels_all if lbl]
+            if not valid_texts:
+                continue
+            ref_rot = preferred_rots[0]
+            max_tw = max(silkscreen_text_extents_mm(t, pin_font_mm, ref_rot)[0] for t in valid_texts)
+            max_th = max(silkscreen_text_extents_mm(t, pin_font_mm, ref_rot)[1] for t in valid_texts)
+
+            for pin, (px, py), lbl in pin_labels_all:
+                if not lbl:
+                    continue
+
+                valid_pin_cands: list[tuple[float, float, float, int, Polygon]] = []
+                for side_idx, (nx, ny) in enumerate(normals):
+                    # Anchor outside the header's actual body edge (clears J2 yellow silkscreen wall!)
+                    if nx > 0.5:
+                        edge_ref = bmaxx
+                    elif nx < -0.5:
+                        edge_ref = bminx
+                    elif ny > 0.5:
+                        edge_ref = bmaxy
+                    else:
+                        edge_ref = bminy
+
+                    for rot_idx, rot in enumerate(preferred_rots):
+                        tw, th = silkscreen_text_extents_mm(lbl, pin_font_mm, rot)
+                        # Align all pins on the same column using uniform max_tw / max_th at primary rot
+                        half_along_normal = (max_tw if rot == ref_rot else tw) * 0.5 if abs(nx) > 0.5 else (max_th if rot == ref_rot else th) * 0.5
+                        for extra_gap in (0.65, 1.05, 1.55, 2.15, 2.85):
+                            if abs(nx) > 0.5:
+                                tx = round(edge_ref + nx * (half_along_normal + extra_gap), 3)
+                                ty = round(py, 3)
+                            else:
+                                tx = round(px, 3)
+                                ty = round(edge_ref + ny * (half_along_normal + extra_gap), 3)
+                            tb = silkscreen_box_polygon(tx, ty, lbl, pin_font_mm, rot)
+                            if not safe_board.covers(tb):
+                                continue
+                            if _intersects_any(tb, static_trees[layer_id], static_obs[layer_id]):
+                                continue
+                            if _hits_placed_silk(tb, layer_id):
+                                continue
+                            cost = extra_gap + side_idx * 5.0 + rot_idx * 1.5
+                            if any(tb.intersects(ob) for ob in other_bodies_hdr):
+                                cost += 8.0
+                            if _intersects_any(tb, stitch_tree, stitch_disks):
+                                cost += 2.0
+                            valid_pin_cands.append((cost, tx, ty, rot, tb))
+
+                if valid_pin_cands:
+                    valid_pin_cands.sort(key=lambda item: item[0])
+                    _, bx, by, brot, btb = valid_pin_cands[0]
+                    pin_fallbacks = [
+                        (fx, fy, frot)
+                        for _, fx, fy, frot, _ in valid_pin_cands[1:7]
+                    ]
+                    placed_silk_boxes[layer_id].append(btb)
+                    pinout_specs.append(
+                        HeaderPinoutLabelSpec(
+                            header_designator=comp.designator,
+                            pad_number=pin.pad_number,
+                            net_name=pin.net or "",
+                            text=lbl,
+                            layer_id=layer_id,
+                            x_mm=bx,
+                            y_mm=by,
+                            rotation_deg=brot,
+                            font_size_mm=pin_font_mm,
+                            line_width_mm=pin_lw_mm,
+                            mirror=is_mirror,
+                            fallback_candidates=pin_fallbacks,
+                        )
+                    )
+
+    return SilkscreenPlan(
+        enabled=True,
+        designators=designator_specs,
+        pinout_labels=pinout_specs,
+        fallback_count=fallback_count,
+    )

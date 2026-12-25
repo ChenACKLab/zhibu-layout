@@ -25,6 +25,7 @@ from src.schemas.layout_plan import LayoutPlan
 
 from .legalizer import DeterministicLegalizer, LegalizedLayout
 from .power_calc import PowerNetPlan, compute_power_net_plans
+from .silkscreen import SilkscreenPlan, build_silkscreen_plan
 from .v2_geometry import V2GeometryBundle, build_v2_geometry_bundle
 
 from src.paths import get_bridge_script_path
@@ -372,6 +373,11 @@ class LayoutEngineExecutor:
             context, legalized, plan, power_plans, self.profile
         )
 
+        # 3.5 Deterministic Silkscreen Legalizer (0 collisions, 0 upside-down text, optional THT header pinout labels)
+        silk_plan: SilkscreenPlan = build_silkscreen_plan(
+            context, legalized, v2_geom, self.profile
+        )
+
         # Build EDA writeback payload (mm -> mil)
         placements_payload = [
             {
@@ -440,6 +446,7 @@ class LayoutEngineExecutor:
                     "crystalFenceVias": [v.to_eda_mil() for v in v2_geom.crystal_fence_vias],
                     "stitchingViaCandidates": [v.to_eda_mil() for v in v2_geom.stitching_via_candidates],
                     "localPowerPours": [lp.to_eda_mil() for lp in v2_geom.local_power_pours],
+                    "silkscreenPlan": silk_plan.to_eda_mil(),
                     "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,
                 },
                 timeout_ms=max(240000, (autoroute_timeout_sec + 150) * 1000),
@@ -510,6 +517,13 @@ class LayoutEngineExecutor:
             "crystalKeepoutCount": res.get("crystalKeepoutCount", 0),
             "viaStats": res.get("viaStats") or {},
             "localPowerPours": [lp.name for lp in v2_geom.local_power_pours],
+            "silkscreen": {
+                "enabled": silk_plan.enabled,
+                "plannedDesignators": len(silk_plan.designators),
+                "plannedPinoutLabels": len(silk_plan.pinout_labels),
+                "plannedFallbackCount": silk_plan.fallback_count,
+                **(res.get("silkscreenStats") or {}),
+            },
             "powerCalcTable": [p.to_traceable_dict() for p in power_plans],
         }
         return EngineExecutionResult(

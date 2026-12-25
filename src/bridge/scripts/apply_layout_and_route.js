@@ -21,6 +21,7 @@ const stage1Vias = args.stage1Vias || [];
 const crystalFenceVias = args.crystalFenceVias || [];
 const stitchingViaCandidates = args.stitchingViaCandidates || [];
 const localPowerPours = args.localPowerPours || [];
+const silkscreenPlan = args.silkscreenPlan || null;
 const stagedPlan = args.stagedPlan || null;
 const powerRuleConfig = args.powerRuleConfig || null;
 const autoRouteTimeoutMs = Number(args.autoRouteTimeoutMs || 90000);
@@ -2005,6 +2006,292 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
   }
 }
 
+// 5.8 Deterministic Silkscreen Legalizer writeback (uniform font, strictly 0/90 deg, live post-route via/pad avoidance)
+const silkscreenStats = {
+  enabled: Boolean(silkscreenPlan && silkscreenPlan.enabled),
+  designatorsUpdated: 0,
+  designatorsPromotedFallback: 0,
+  designatorsMissingAttr: 0,
+  pinoutLabelsCreated: 0,
+  pinoutLabelsUpdated: 0,
+  pinoutLabelsSkippedLiveCollision: 0,
+  errors: [],
+};
+
+if (silkscreenPlan && silkscreenPlan.enabled) {
+  try {
+    const padHalfExtentsMil = (pad) => {
+      try {
+        const pg = pad.getState_Pad ? pad.getState_Pad() : null;
+        if (Array.isArray(pg) && typeof pg[1] === 'number') {
+          const w = Number(pg[1]) || 0;
+          const h = typeof pg[2] === 'number' ? Number(pg[2]) : w;
+          const rot = pad.getState_Rotation ? Math.abs(Math.round(Number(pad.getState_Rotation()))) % 180 : 0;
+          if (rot >= 45 && rot <= 135) return { hx: h * 0.5, hy: w * 0.5 };
+          return { hx: w * 0.5, hy: h * 0.5 };
+        }
+      } catch (_) {}
+      return { hx: 16, hy: 16 };
+    };
+    const holeGeomRadiusMil = (pad) => {
+      try {
+        const hg = pad.getState_Hole ? pad.getState_Hole() : null;
+        if (Array.isArray(hg) && typeof hg[1] === 'number') {
+          return Number(hg[1]) * 0.5;
+        }
+      } catch (_) {}
+      return 0;
+    };
+
+    const livePads = [];
+    const liveHoles = [];
+    try {
+      const allPadsSilk = (await eda.pcb_PrimitivePad.getAll()) || [];
+      for (const p of allPadsSilk) {
+        const px = p.getState_X ? Number(p.getState_X()) : 0;
+        const py = p.getState_Y ? Number(p.getState_Y()) : 0;
+        const pl = p.getState_Layer ? Number(p.getState_Layer()) : 1;
+        const { hx, hy } = padHalfExtentsMil(p);
+        const hr = holeGeomRadiusMil(p);
+        if (hr >= 40) {
+          // Mounting hole pad / NPTH large hole
+          liveHoles.push({ x: px, y: py, r: Math.max(hx, hy, hr) + 22 });
+        } else {
+          const ehx = Math.max(hx, hr) + 5;
+          const ehy = Math.max(hy, hr) + 5;
+          livePads.push({
+            layer: pl,
+            minX: px - ehx,
+            maxX: px + ehx,
+            minY: py - ehy,
+            maxY: py + ehy,
+          });
+        }
+      }
+    } catch (_) {}
+
+    try {
+      if (eda.pcb_PrimitiveHole && typeof eda.pcb_PrimitiveHole.getAll === 'function') {
+        const allHolesSilk = (await eda.pcb_PrimitiveHole.getAll()) || [];
+        for (const h of allHolesSilk) {
+          const hx = h.getState_X ? Number(h.getState_X()) : 0;
+          const hy = h.getState_Y ? Number(h.getState_Y()) : 0;
+          const hd = h.getState_Diameter ? Number(h.getState_Diameter()) : 120;
+          liveHoles.push({ x: hx, y: hy, r: hd * 0.5 + 24 });
+        }
+      }
+    } catch (_) {}
+
+    const liveVias = [];
+    try {
+      const allViasSilk = (await eda.pcb_PrimitiveVia.getAll()) || [];
+      for (const v of allViasSilk) {
+        const vx = v.getState_X ? Number(v.getState_X()) : 0;
+        const vy = v.getState_Y ? Number(v.getState_Y()) : 0;
+        const vd = v.getState_Diameter ? Number(v.getState_Diameter()) : 24;
+        liveVias.push({ x: vx, y: vy, r: vd * 0.5 + 5 });
+      }
+    } catch (_) {}
+
+    const silkRectMil = (xMil, yMil, text, fontSizeMil, rotDeg) => {
+      const nChars = Math.max(1, String(text || 'X').trim().length);
+      const baseW = Math.max(fontSizeMil * 0.82, nChars * fontSizeMil * 0.78);
+      const baseH = fontSizeMil * 1.08;
+      const rotMod = Math.abs(Math.round(Number(rotDeg) || 0)) % 180;
+      const hw = (rotMod === 90 ? baseH : baseW) * 0.5;
+      const hh = (rotMod === 90 ? baseW : baseH) * 0.5;
+      return { minX: xMil - hw, maxX: xMil + hw, minY: yMil - hh, maxY: yMil + hh };
+    };
+
+    const rectHitsCircle = (rc, cx, cy, r) => {
+      const nx = Math.max(rc.minX, Math.min(cx, rc.maxX));
+      const ny = Math.max(rc.minY, Math.min(cy, rc.maxY));
+      const dx = cx - nx;
+      const dy = cy - ny;
+      return (dx * dx + dy * dy) < (r * r);
+    };
+
+    const rectHitsRect = (a, b, gapMil) => !(
+      (a.maxX + gapMil) <= b.minX ||
+      (b.maxX + gapMil) <= a.minX ||
+      (a.maxY + gapMil) <= b.minY ||
+      (b.maxY + gapMil) <= a.minY
+    );
+
+    const placedSilkRects = { 3: [], 4: [] };
+    const isLiveSilkFree = (xMil, yMil, text, fontSizeMil, rotDeg, layerId) => {
+      const rc = silkRectMil(xMil, yMil, text, fontSizeMil, rotDeg);
+      const copperLayer = layerId === 4 ? 2 : 1;
+      for (const h of liveHoles) {
+        if (rectHitsCircle(rc, h.x, h.y, h.r)) return false;
+      }
+      for (const p of livePads) {
+        if (p.layer === 12 || p.layer === copperLayer) {
+          if (rectHitsRect(rc, p, 0)) return false;
+        }
+      }
+      for (const v of liveVias) {
+        if (rectHitsCircle(rc, v.x, v.y, v.r)) return false;
+      }
+      const prevList = placedSilkRects[layerId] || [];
+      for (const prc of prevList) {
+        if (rectHitsRect(rc, prc, 6)) return false;
+      }
+      return true;
+    };
+
+    // Index all Designator attributes by parentPrimitiveId and by value
+    const allAttrs = (await eda.pcb_PrimitiveAttribute.getAll()) || [];
+    const desAttrByParent = new Map();
+    const desAttrByValue = new Map();
+    for (const attr of allAttrs) {
+      try {
+        const k = attr.getState_Key ? String(attr.getState_Key() || '') : '';
+        if (k !== 'Designator') continue;
+        const aid = attr.getState_PrimitiveId ? attr.getState_PrimitiveId() : '';
+        if (!aid) continue;
+        const pid = attr.getState_ParentPrimitiveId ? attr.getState_ParentPrimitiveId() : '';
+        const val = attr.getState_Value ? String(attr.getState_Value() || '') : '';
+        if (pid) desAttrByParent.set(pid, aid);
+        if (val) desAttrByValue.set(val, aid);
+      } catch (_) {}
+    }
+
+    // 5.8a Update every component Designator attribute
+    for (const spec of (silkscreenPlan.designators || [])) {
+      const aid = desAttrByParent.get(spec.primitiveId) || desAttrByValue.get(spec.designator);
+      if (!aid) {
+        silkscreenStats.designatorsMissingAttr += 1;
+        continue;
+      }
+      const layerId = Number(spec.layerId || 3);
+      const allCands = [
+        { xMil: spec.xMil, yMil: spec.yMil, rotationDeg: spec.rotationDeg },
+        ...(spec.fallbackCandidates || []),
+      ];
+      let chosen = allCands[0];
+      let promoted = false;
+      for (let ci = 0; ci < allCands.length; ci++) {
+        const cand = allCands[ci];
+        if (isLiveSilkFree(cand.xMil, cand.yMil, spec.text, spec.fontSizeMil, cand.rotationDeg, layerId)) {
+          chosen = cand;
+          promoted = ci > 0;
+          break;
+        }
+      }
+      try {
+        await eda.pcb_PrimitiveAttribute.modify(aid, {
+          layer: layerId,
+          x: chosen.xMil,
+          y: chosen.yMil,
+          fontSize: spec.fontSizeMil,
+          lineWidth: spec.lineWidthMil,
+          alignMode: 5, // CENTER
+          rotation: chosen.rotationDeg,
+          mirror: Boolean(spec.mirror),
+          keyVisible: false,
+          valueVisible: true,
+        });
+        if (!placedSilkRects[layerId]) placedSilkRects[layerId] = [];
+        placedSilkRects[layerId].push(
+          silkRectMil(chosen.xMil, chosen.yMil, spec.text, spec.fontSizeMil, chosen.rotationDeg)
+        );
+        silkscreenStats.designatorsUpdated += 1;
+        if (promoted) silkscreenStats.designatorsPromotedFallback += 1;
+      } catch (e) {
+        silkscreenStats.errors.push(`designator ${spec.designator}: ${String(e)}`);
+      }
+    }
+
+    // 5.8b Create/update THT header pinout silkscreen labels (only when live-collision-free!)
+    const existingStrings = [];
+    try {
+      const rawStrs = (await eda.pcb_PrimitiveString.getAll()) || [];
+      for (const s of rawStrs) {
+        const sid = s.getState_PrimitiveId ? s.getState_PrimitiveId() : '';
+        if (!sid) continue;
+        existingStrings.push({
+          id: sid,
+          layer: s.getState_Layer ? Number(s.getState_Layer()) : 3,
+          x: s.getState_X ? Number(s.getState_X()) : 0,
+          y: s.getState_Y ? Number(s.getState_Y()) : 0,
+          text: s.getState_Text ? String(s.getState_Text() || '') : '',
+          matched: false,
+        });
+      }
+    } catch (_) {}
+
+    for (const lbl of (silkscreenPlan.pinoutLabels || [])) {
+      const layerId = Number(lbl.layerId || 3);
+      const allCands = [
+        { xMil: lbl.xMil, yMil: lbl.yMil, rotationDeg: lbl.rotationDeg },
+        ...(lbl.fallbackCandidates || []),
+      ];
+      let chosen = null;
+      for (const cand of allCands) {
+        if (isLiveSilkFree(cand.xMil, cand.yMil, lbl.text, lbl.fontSizeMil, cand.rotationDeg, layerId)) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen) {
+        silkscreenStats.pinoutLabelsSkippedLiveCollision += 1;
+        continue;
+      }
+      try {
+        const existing = existingStrings.find(
+          (s) =>
+            !s.matched &&
+            s.layer === layerId &&
+            s.text === lbl.text &&
+            Math.hypot(s.x - chosen.xMil, s.y - chosen.yMil) <= 90
+        );
+        if (existing) {
+          existing.matched = true;
+          await eda.pcb_PrimitiveString.modify(existing.id, {
+            layer: layerId,
+            x: chosen.xMil,
+            y: chosen.yMil,
+            text: lbl.text,
+            fontSize: lbl.fontSizeMil,
+            lineWidth: lbl.lineWidthMil,
+            alignMode: 5,
+            rotation: chosen.rotationDeg,
+            mirror: Boolean(lbl.mirror),
+          });
+          silkscreenStats.pinoutLabelsUpdated += 1;
+        } else {
+          await eda.pcb_PrimitiveString.create(
+            layerId,
+            chosen.xMil,
+            chosen.yMil,
+            lbl.text,
+            'default',
+            lbl.fontSizeMil,
+            lbl.lineWidthMil,
+            5, // CENTER
+            chosen.rotationDeg,
+            false,
+            0,
+            Boolean(lbl.mirror),
+            false
+          );
+          silkscreenStats.pinoutLabelsCreated += 1;
+        }
+        if (!placedSilkRects[layerId]) placedSilkRects[layerId] = [];
+        placedSilkRects[layerId].push(
+          silkRectMil(chosen.xMil, chosen.yMil, lbl.text, lbl.fontSizeMil, chosen.rotationDeg)
+        );
+      } catch (e) {
+        silkscreenStats.errors.push(`pinout ${lbl.headerDesignator}.${lbl.padNumber}: ${String(e)}`);
+      }
+    }
+  } catch (e) {
+    silkscreenStats.errors.push(`silkscreen_stage: ${String(e)}`);
+  }
+  markTime('stage3_silkscreen');
+}
+
 // 5.9 Remove ONLY temporary connector shell keepouts AFTER all routing & GND linking finished!
 // (Permanent Crystal NO_POURS/NO_WIRES keepouts are intentionally preserved!)
 if (tempKeepoutIds.length) {
@@ -2027,6 +2314,7 @@ return {
   crystalKeepoutCount: crystalKeepoutIds.length,
   viaStats,
   pourResults,
+  silkscreenStats,
   stageTimingsMs,
   saved: Boolean(saved),
 };
