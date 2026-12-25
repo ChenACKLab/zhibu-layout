@@ -10,13 +10,12 @@ Orchestrates:
 from __future__ import annotations
 
 import argparse
-import csv
 import shutil
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from rich.console import Console
 from rich.table import Table
@@ -335,12 +334,17 @@ def run_closed_loop(
 
 
 def main() -> None:
+    from src.cli import ATOMIC_SUBCOMMANDS, main as cli_main
+
+    if len(sys.argv) > 1 and sys.argv[1] in ATOMIC_SUBCOMMANDS:
+        raise SystemExit(cli_main(sys.argv[1:]))
+
     parser = argparse.ArgumentParser(description="zhibu-layout closed-loop PCB layout & routing AI Agent")
     parser.add_argument("--project", required=True, help="Input .eprj3 file or project folder")
     parser.add_argument("--model", default=None, help="Model preset from config/models.yaml (e.g. gemini-flash, deepseek-chat, kimi-k2, openai-gpt4o, glm-4-plus)")
     parser.add_argument("--planner-mode", choices=["llm", "agent-plan", "rule-baseline"], default="llm")
     parser.add_argument("--plan-file", default=None, help="Path to externally authored layout_plan.json when --planner-mode agent-plan")
-    parser.add_argument("--agent-provider", choices=["google", "deepseek", "kimi", "openai", "glm"], default="google")
+    parser.add_argument("--agent-provider", choices=list(get_args(ProviderName)), default="google")
     parser.add_argument("--agent-model", default="gemini-agent-host", help="Model label recorded in telemetry for --planner-mode agent-plan")
     parser.add_argument("--max-iters", type=int, default=3, help="Maximum closed-loop self-correction iterations (default: 3)")
     parser.add_argument("--router", choices=["builtin", "freerouting", "none"], default="builtin")
