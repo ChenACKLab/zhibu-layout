@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -277,11 +278,25 @@ class LcedaCli:
                 timeout=timeout_sec,
             )
         except FileNotFoundError as exc:
+            if getattr(exc, "winerror", None) == 206 or getattr(exc, "errno", None) == errno.ENAMETOOLONG:
+                raise EdaCliError(
+                    "OS command-line length limit exceeded while invoking EDA CLI (WinError 206 / ENAMETOOLONG).",
+                    code="COMMAND_TOO_LONG",
+                    command=cmd[:6],
+                ) from exc
             raise EdaCliError(
                 f"Cannot find executable '{self.executable}'. Ensure JLCEDA Pro V4.1.70+ is installed and on PATH.",
                 code="CLI_NOT_FOUND",
                 command=cmd,
             ) from exc
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 206 or getattr(exc, "errno", None) == errno.ENAMETOOLONG:
+                raise EdaCliError(
+                    "OS command-line length limit exceeded while invoking EDA CLI (WinError 206 / ENAMETOOLONG).",
+                    code="COMMAND_TOO_LONG",
+                    command=cmd[:6],
+                ) from exc
+            raise
         except subprocess.TimeoutExpired as exc:
             raise EdaCliError(
                 f"Command timed out after {timeout_sec}s: {' '.join(cmd)}",
@@ -494,22 +509,55 @@ return false;
         args: dict[str, Any] | None = None,
         timeout_ms: int = 60000,
     ) -> Any:
+        target_script = Path(script_path)
+        tmp_wrapper: Path | None = None
+        args_json: str | None = None
+
+        if args is not None:
+            if not isinstance(args, dict):
+                raise ValueError("lceda-pro invoke --args requires a JSON object (dict).")
+            args_json = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+
+        # Guard against Windows 32,767-char CreateProcess limit (WinError 206 / ENAMETOOLONG):
+        # inline large args payloads into a temporary wrapper --code-file instead of CLI --args.
+        if args_json is not None and len(args_json) > 12000:
+            safe_json = args_json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+            orig_src = target_script.read_text(encoding="utf-8")
+            wrapped = (
+                "return await (async (__CLI__) => {\n"
+                f"{orig_src}\n"
+                f"}})({{ args: {safe_json} }});\n"
+            )
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".js", encoding="utf-8", delete=False
+            ) as tmp:
+                tmp.write(wrapped)
+                tmp_wrapper = Path(tmp.name)
+            effective_script = tmp_wrapper
+            pass_cli_args = False
+        else:
+            effective_script = target_script
+            pass_cli_args = args_json is not None
+
         cmd_args = [
             "invoke",
             "--session",
             str(session_id),
             "--code-file",
-            normalize_eda_path(script_path),
+            normalize_eda_path(effective_script),
             "--timeout",
             str(int(timeout_ms)),
         ]
-        if args is not None:
-            if not isinstance(args, dict):
-                raise ValueError("lceda-pro invoke --args requires a JSON object (dict).")
-            cmd_args += ["--args", json.dumps(args, ensure_ascii=False)]
+        if pass_cli_args and args_json is not None:
+            cmd_args += ["--args", args_json]
+
         timeout_sec = max(30.0, timeout_ms / 1000.0 + 20.0)
-        payload = self._run_json(cmd_args, timeout_sec=timeout_sec)
-        return payload.get("value")
+        try:
+            payload = self._run_json(cmd_args, timeout_sec=timeout_sec)
+            return payload.get("value")
+        finally:
+            if tmp_wrapper is not None:
+                tmp_wrapper.unlink(missing_ok=True)
 
     def invoke_code(
         self,

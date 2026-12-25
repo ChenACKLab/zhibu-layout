@@ -217,4 +217,33 @@ def test_protection_devices_usblc6_and_ptc_fuse_never_misclassify_as_edge_connec
     assert (cat_f1, edge_f1) == ("PROTECTION", False)
 
 
+def test_invoke_file_inlines_large_args_into_code_file_to_avoid_windows_32kb_limit(tmp_path: Path) -> None:
+    from src.bridge.lceda_cli import LcedaCli
+
+    script = tmp_path / "dummy.js"
+    script.write_text("const a = __CLI__.args; return { len: a.blob.length };\n", encoding="utf-8")
+
+    captured_cmds: list[list[str]] = []
+    captured_code_contents: list[str] = []
+
+    cli = LcedaCli(executable="lceda-pro")
+
+    def fake_run_json(cmd_args: list[str], timeout_sec: float = 60.0) -> dict:
+        captured_cmds.append(list(cmd_args))
+        cf_idx = cmd_args.index("--code-file") + 1
+        captured_code_contents.append(Path(cmd_args[cf_idx]).read_text(encoding="utf-8"))
+        return {"ok": True, "value": {"ok": True}}
+
+    cli._run_json = fake_run_json  # type: ignore[method-assign]
+
+    huge_args = {"blob": "X" * 40000}
+    res = cli.invoke_file("sess-1", script, args=huge_args, timeout_ms=30000)
+    assert res == {"ok": True}
+    assert len(captured_cmds) == 1
+    assert "--args" not in captured_cmds[0], "Large args (>12KB) must NOT be passed via CLI --args (Windows WinError 206)"
+    assert "return await (async (__CLI__) => {" in captured_code_contents[0]
+    assert "X" * 100 in captured_code_contents[0]
+
+
+
 
