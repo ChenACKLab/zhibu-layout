@@ -283,13 +283,22 @@
     "RunTelemetry": {
       "additionalProperties": false,
       "properties": {
+        "client": {
+          "default": "cli",
+          "title": "Client",
+          "type": "string"
+        },
         "provider": {
           "enum": [
             "google",
             "deepseek",
             "kimi",
             "openai",
-            "glm"
+            "glm",
+            "anthropic",
+            "qwen",
+            "minimax",
+            "other"
           ],
           "title": "Provider",
           "type": "string"

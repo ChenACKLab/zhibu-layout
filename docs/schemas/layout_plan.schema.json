@@ -724,13 +724,20 @@
       "type": "array"
     },
     "power_routing_order": {
-      "default": "AFTER_SIGNALS",
-      "enum": [
-        "AFTER_SIGNALS",
-        "JOINT_WITH_CLASS_RULES"
+      "anyOf": [
+        {
+          "enum": [
+            "AFTER_SIGNALS",
+            "JOINT_WITH_CLASS_RULES"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
       ],
-      "title": "Power Routing Order",
-      "type": "string"
+      "default": null,
+      "title": "Power Routing Order"
     },
     "routing_priorities": {
       "items": {

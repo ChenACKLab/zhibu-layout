@@ -303,9 +303,13 @@ def _build_engine_and_staged_plan(
         engine_cfg["extraPairs"] = extra_pairs
         engine_cfg["pairClasses"] = pair_classes
 
-    # Resolve signal vs power order from plan or engineer profile
-    profile_order = "AFTER_SIGNALS" if profile.routing_and_vias.power_routing_order == "after_signals" else "JOINT_WITH_CLASS_RULES"
-    effective_order = plan.power_routing_order or profile_order
+    # Resolve signal vs power order from plan (explicit override) or engineer profile (default authority)
+    profile_order = (
+        "AFTER_SIGNALS"
+        if profile.routing_and_vias.power_routing_order == "after_signals"
+        else "JOINT_WITH_CLASS_RULES"
+    )
+    effective_order = plan.power_routing_order if plan.power_routing_order is not None else profile_order
 
     staged_plan: dict[str, Any] = {
         "enabled": context.stackup.copper_layer_count <= 2,

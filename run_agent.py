@@ -25,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.benchmark_csv import BENCHMARK_CSV_HEADERS, append_benchmark_csv as _append_benchmark_csv
 from src.bridge.lceda_cli import LcedaCli
 from src.engine import LayoutEngineExecutor
 from src.evaluator import FreshSessionEvaluator, render_eval_markdown
@@ -32,44 +33,6 @@ from src.knowledge import KnowledgeRetriever
 from src.planner import LayoutPlanner, build_rule_based_baseline_plan
 from src.schemas.engineering_profile import load_engineering_profile
 from src.schemas.eval_report import EvalReport, ProviderName, RunTelemetry
-
-BENCHMARK_CSV_HEADERS = [
-    "run_id",
-    "timestamp_utc",
-    "project_name",
-    "copper_layers",
-    "planner_mode",
-    "provider",
-    "model",
-    "iterations_run",
-    "best_iter",
-    "total_tokens",
-    "llm_latency_sec",
-    "engine_latency_sec",
-    "total_latency_sec",
-    "router_backend",
-    "drc_errors",
-    "unrouted_ratlines",
-    "unrouted_rate",
-    "total_trace_length_mm",
-    "via_count",
-    "diff_pair_max_skew_mm",
-    "primary_side_smd_ratio",
-    "avg_decoupling_distance_mm",
-    "constraint_compliance_rate",
-    "overall_pass",
-]
-
-
-def _append_benchmark_csv(csv_path: Path, row: dict[str, object]) -> None:
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    file_exists = csv_path.exists() and csv_path.stat().st_size > 0
-    with open(csv_path, "a", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=BENCHMARK_CSV_HEADERS)
-        if not file_exists:
-            writer.writeheader()
-        writer.writerow({k: row.get(k, "") for k in BENCHMARK_CSV_HEADERS})
-
 
 def _score_report_for_best_selection(report: EvalReport) -> tuple[int, int, int, float, int]:
     """Lower tuple is better: pass first, then fewer DRC, fewer unrouted, higher compliance, fewer vias."""
@@ -332,6 +295,7 @@ def run_closed_loop(
         "project_name": context.project.name,
         "copper_layers": bm.copper_layer_count,
         "planner_mode": planner_mode,
+        "client": bt.client,
         "provider": bt.provider,
         "model": bt.model,
         "iterations_run": prev_report.iteration if prev_report else 1,

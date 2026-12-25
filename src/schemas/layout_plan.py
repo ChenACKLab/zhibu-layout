@@ -213,6 +213,6 @@ class LayoutPlan(BaseModel):
     ordered_chains: list[OrderedChain] = Field(default_factory=list)
     power_delivery_plan: list[PowerDeliveryDirective] = Field(default_factory=list)
     crystal_protections: list[CrystalProtectionDirective] = Field(default_factory=list)
-    power_routing_order: Literal["AFTER_SIGNALS", "JOINT_WITH_CLASS_RULES"] = "AFTER_SIGNALS"
+    power_routing_order: Literal["AFTER_SIGNALS", "JOINT_WITH_CLASS_RULES"] | None = None
     routing_priorities: list[RoutingPriority] = Field(default_factory=list)
     constraint_responses: list[ConstraintResponse] = Field(default_factory=list)

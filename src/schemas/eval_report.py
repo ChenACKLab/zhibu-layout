@@ -9,7 +9,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .layout_constraints import SourceLevel
 
-ProviderName = Literal["google", "deepseek", "kimi", "openai", "glm"]
+ProviderName = Literal[
+    "google",
+    "deepseek",
+    "kimi",
+    "openai",
+    "glm",
+    "anthropic",
+    "qwen",
+    "minimax",
+    "other",
+]
 RouterBackend = Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"]
 
 
@@ -28,6 +38,7 @@ class VerificationSession(BaseModel):
 class RunTelemetry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    client: str = "cli"
     provider: ProviderName
     model: str
     prompt_tokens: int = Field(ge=0)

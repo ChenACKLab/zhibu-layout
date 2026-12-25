@@ -66,9 +66,18 @@ def validate_plan_semantics(
         errors.append(f"Missing non-mounting components from zones: {', '.join(missing)}.")
 
     # 2. Edge locks reference valid designators & unique (edge, order)
+    seen_edge_orders: dict[tuple[str, int], str] = {}
     for el in plan.edge_locks:
         if el.designator not in all_des:
             errors.append(f"edge_locks references non-existent designator '{el.designator}'.")
+        slot = (el.edge, el.order_along_edge)
+        if slot in seen_edge_orders:
+            errors.append(
+                f"edge_locks has duplicate order_along_edge={el.order_along_edge} on edge {el.edge} "
+                f"(shared by '{seen_edge_orders[slot]}' and '{el.designator}')."
+            )
+        else:
+            seen_edge_orders[slot] = el.designator
 
     # 3. Assembly side overrides reference valid designators
     for ov in plan.assembly_policy.side_overrides:
@@ -91,6 +100,38 @@ def validate_plan_semantics(
         for m in pg.member_designators:
             if m not in all_des:
                 errors.append(f"proximity_groups '{pg.group_id}' references non-existent member '{m}'.")
+
+    # 5b. V2 ordered chains reference valid designators
+    for chain in plan.ordered_chains:
+        for d in chain.designators:
+            if d not in all_des:
+                errors.append(f"ordered_chains '{chain.chain_id}' references non-existent designator '{d}'.")
+
+    # 5c. V2 power delivery directives reference valid nets & anchor designators
+    for pd in plan.power_delivery_plan:
+        if valid_nets and pd.net_name not in valid_nets:
+            errors.append(f"power_delivery_plan references non-existent net '{pd.net_name}'.")
+        for d in pd.pour_anchor_designators:
+            if d not in all_des:
+                errors.append(
+                    f"power_delivery_plan '{pd.net_name}' references non-existent anchor designator '{d}'."
+                )
+
+    # 5d. V2 crystal protection directives reference valid designators
+    for cp in plan.crystal_protections:
+        if cp.crystal_designator not in all_des:
+            errors.append(
+                f"crystal_protections references non-existent crystal '{cp.crystal_designator}'."
+            )
+        for cap_d in cp.load_cap_designators:
+            if cap_d not in all_des:
+                errors.append(
+                    f"crystal_protections '{cp.crystal_designator}' references non-existent load cap '{cap_d}'."
+                )
+        if cp.mcu_designator and cp.mcu_designator not in all_des:
+            errors.append(
+                f"crystal_protections '{cp.crystal_designator}' references non-existent MCU '{cp.mcu_designator}'."
+            )
 
     # 6. Copper layer / ground pour validity against board stackup
     allowed_layers = _allowed_pour_layers_for_stackup(context.stackup.copper_layer_count)
