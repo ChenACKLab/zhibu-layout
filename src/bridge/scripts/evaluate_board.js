@@ -71,16 +71,21 @@ try {
 }
 
 // 4. Vias, lines, pours, keepouts & net trace lengths (for 100% physical geometric audit!)
+const safeNum = (v, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 const rawVias = (await eda.pcb_PrimitiveVia.getAll()) || [];
 const viaCount = rawVias.length;
 const vias = rawVias.map((v) => ({
   id: v.getState_PrimitiveId ? v.getState_PrimitiveId() : '',
   net: v.getState_Net ? (v.getState_Net() || '') : '',
-  x: v.getState_X ? Number(v.getState_X()) : 0,
-  y: v.getState_Y ? Number(v.getState_Y()) : 0,
-  drill: v.getState_HoleDiameter ? Number(v.getState_HoleDiameter()) : 12,
-  diameter: v.getState_Diameter ? Number(v.getState_Diameter()) : 24,
-  viaType: v.getState_ViaType ? Number(v.getState_ViaType()) : 0,
+  x: safeNum(v.getState_X ? v.getState_X() : 0, 0),
+  y: safeNum(v.getState_Y ? v.getState_Y() : 0, 0),
+  drill: safeNum(v.getState_HoleDiameter ? v.getState_HoleDiameter() : 12, 12),
+  diameter: safeNum(v.getState_Diameter ? v.getState_Diameter() : 24, 24),
+  viaType: safeNum(v.getState_ViaType ? v.getState_ViaType() : 0, 0),
 }));
 
 const lines = [];
@@ -89,12 +94,12 @@ try {
   for (const ln of rawLines) {
     lines.push({
       net: ln.getState_Net ? (ln.getState_Net() || '') : '',
-      layer: ln.getState_Layer ? Number(ln.getState_Layer()) : 1,
-      x1: ln.getState_StartX ? Number(ln.getState_StartX()) : 0,
-      y1: ln.getState_StartY ? Number(ln.getState_StartY()) : 0,
-      x2: ln.getState_EndX ? Number(ln.getState_EndX()) : 0,
-      y2: ln.getState_EndY ? Number(ln.getState_EndY()) : 0,
-      width: ln.getState_LineWidth ? Number(ln.getState_LineWidth()) : 8,
+      layer: safeNum(ln.getState_Layer ? ln.getState_Layer() : 1, 1),
+      x1: safeNum(ln.getState_StartX ? ln.getState_StartX() : 0, 0),
+      y1: safeNum(ln.getState_StartY ? ln.getState_StartY() : 0, 0),
+      x2: safeNum(ln.getState_EndX ? ln.getState_EndX() : 0, 0),
+      y2: safeNum(ln.getState_EndY ? ln.getState_EndY() : 0, 0),
+      width: safeNum(ln.getState_LineWidth ? ln.getState_LineWidth() : 8, 8),
     });
   }
 } catch (_) {}
@@ -103,11 +108,20 @@ const pours = [];
 try {
   const rawPours = (await eda.pcb_PrimitivePour.getAll()) || [];
   for (const pr of rawPours) {
+    let hasPolygon = true;
+    try {
+      const polyObj = pr.getState_Polygon ? pr.getState_Polygon() : null;
+      if (polyObj && typeof polyObj.getSource === 'function') {
+        const src = polyObj.getSource();
+        hasPolygon = Array.isArray(src) ? src.length >= 3 : Boolean(src);
+      }
+    } catch (_) {}
     pours.push({
       name: pr.getState_PourName ? (pr.getState_PourName() || '') : '',
       net: pr.getState_Net ? (pr.getState_Net() || '') : '',
-      layer: pr.getState_Layer ? Number(pr.getState_Layer()) : 1,
-      priority: pr.getState_PourPriority ? Number(pr.getState_PourPriority()) : 10,
+      layer: safeNum(pr.getState_Layer ? pr.getState_Layer() : 1, 1),
+      priority: safeNum(pr.getState_PourPriority ? pr.getState_PourPriority() : 10, 10),
+      hasPolygon,
     });
   }
 } catch (_) {}
@@ -118,7 +132,7 @@ try {
   for (const rg of rawRegions) {
     keepouts.push({
       name: rg.getState_RegionName ? (rg.getState_RegionName() || '') : '',
-      layer: rg.getState_Layer ? Number(rg.getState_Layer()) : 0,
+      layer: safeNum(rg.getState_Layer ? rg.getState_Layer() : 0, 0),
       ruleType: rg.getState_RuleType ? rg.getState_RuleType() : null,
     });
   }
@@ -128,7 +142,7 @@ const silkscreens = [];
 try {
   const rawAttrs = (await eda.pcb_PrimitiveAttribute.getAll()) || [];
   for (const a of rawAttrs) {
-    const layer = a.getState_Layer ? Number(a.getState_Layer()) : 0;
+    const layer = safeNum(a.getState_Layer ? a.getState_Layer() : 0, 0);
     if (layer !== 3 && layer !== 4) continue;
     const valVis = a.getState_ValueVisible ? Boolean(a.getState_ValueVisible()) : false;
     if (!valVis) continue;
@@ -141,11 +155,12 @@ try {
       key,
       text: val,
       layer,
-      x: a.getState_X ? Number(a.getState_X()) : 0,
-      y: a.getState_Y ? Number(a.getState_Y()) : 0,
-      fontSize: a.getState_FontSize ? Number(a.getState_FontSize()) : 35.43,
-      lineWidth: a.getState_LineWidth ? Number(a.getState_LineWidth()) : 5.91,
-      rotation: a.getState_Rotation ? Number(a.getState_Rotation()) : 0,
+      x: safeNum(a.getState_X ? a.getState_X() : 0, 0),
+      y: safeNum(a.getState_Y ? a.getState_Y() : 0, 0),
+      fontSize: safeNum(a.getState_FontSize ? a.getState_FontSize() : 35.43, 35.43),
+      lineWidth: safeNum(a.getState_LineWidth ? a.getState_LineWidth() : 5.91, 5.91),
+      alignMode: safeNum(a.getState_AlignMode ? a.getState_AlignMode() : 5, 5),
+      rotation: safeNum(a.getState_Rotation ? a.getState_Rotation() : 0, 0),
       mirror: a.getState_Mirror ? Boolean(a.getState_Mirror()) : false,
       visible: true,
     });
@@ -154,7 +169,7 @@ try {
 try {
   const rawStrs = (await eda.pcb_PrimitiveString.getAll()) || [];
   for (const s of rawStrs) {
-    const layer = s.getState_Layer ? Number(s.getState_Layer()) : 0;
+    const layer = safeNum(s.getState_Layer ? s.getState_Layer() : 0, 0);
     if (layer !== 3 && layer !== 4) continue;
     const txt = s.getState_Text ? String(s.getState_Text() || '') : '';
     if (!txt.trim()) continue;
@@ -164,11 +179,12 @@ try {
       key: 'String',
       text: txt,
       layer,
-      x: s.getState_X ? Number(s.getState_X()) : 0,
-      y: s.getState_Y ? Number(s.getState_Y()) : 0,
-      fontSize: s.getState_FontSize ? Number(s.getState_FontSize()) : 30.0,
-      lineWidth: s.getState_LineWidth ? Number(s.getState_LineWidth()) : 5.5,
-      rotation: s.getState_Rotation ? Number(s.getState_Rotation()) : 0,
+      x: safeNum(s.getState_X ? s.getState_X() : 0, 0),
+      y: safeNum(s.getState_Y ? s.getState_Y() : 0, 0),
+      fontSize: safeNum(s.getState_FontSize ? s.getState_FontSize() : 30.0, 30.0),
+      lineWidth: safeNum(s.getState_LineWidth ? s.getState_LineWidth() : 5.5, 5.5),
+      alignMode: safeNum(s.getState_AlignMode ? s.getState_AlignMode() : 5, 5),
+      rotation: safeNum(s.getState_Rotation ? s.getState_Rotation() : 0, 0),
       mirror: s.getState_Mirror ? Boolean(s.getState_Mirror()) : false,
       visible: true,
     });
@@ -193,8 +209,9 @@ try {
   diffPairs = (await eda.pcb_Drc.getAllDifferentialPairs()) || [];
 } catch (_) {}
 
-// 6. Read back actual persisted component poses & pad coordinates
+// 6. Read back actual persisted component poses & pad coordinates (plus standalone mounting-hole pads)
 const rawComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+const componentPadIds = new Set();
 const components = [];
 for (const c of rawComps) {
   const pid = c.getState_PrimitiveId();
@@ -202,26 +219,49 @@ for (const c of rawComps) {
   try {
     pinsRaw = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(pid)) || [];
   } catch (_) {}
-  const pins = pinsRaw.map((p) => ({
-    padNumber: String(p.getState_PadNumber ? p.getState_PadNumber() : ''),
-    net: p.getState_Net ? p.getState_Net() : null,
-    x: p.getState_X ? p.getState_X() : 0,
-    y: p.getState_Y ? p.getState_Y() : 0,
-    layer: p.getState_Layer ? p.getState_Layer() : 1,
-    rotation: p.getState_Rotation ? p.getState_Rotation() : 0,
-    pad: p.getState_Pad ? p.getState_Pad() : null,
-    hole: p.getState_Hole ? p.getState_Hole() : null,
-  }));
+  const pins = pinsRaw.map((p) => {
+    const padId = p.getState_PrimitiveId ? p.getState_PrimitiveId() : '';
+    if (padId) componentPadIds.add(padId);
+    return {
+      padNumber: String(p.getState_PadNumber ? p.getState_PadNumber() : ''),
+      net: p.getState_Net ? p.getState_Net() : null,
+      x: safeNum(p.getState_X ? p.getState_X() : 0, 0),
+      y: safeNum(p.getState_Y ? p.getState_Y() : 0, 0),
+      layer: safeNum(p.getState_Layer ? p.getState_Layer() : 1, 1),
+      rotation: safeNum(p.getState_Rotation ? p.getState_Rotation() : 0, 0),
+      pad: p.getState_Pad ? p.getState_Pad() : null,
+      hole: p.getState_Hole ? p.getState_Hole() : null,
+    };
+  });
   components.push({
     primitiveId: pid,
     designator: c.getState_Designator ? (c.getState_Designator() || '') : '',
-    layer: c.getState_Layer ? c.getState_Layer() : 1,
-    x: c.getState_X ? c.getState_X() : 0,
-    y: c.getState_Y ? c.getState_Y() : 0,
-    rotation: c.getState_Rotation ? c.getState_Rotation() : 0,
+    layer: safeNum(c.getState_Layer ? c.getState_Layer() : 1, 1),
+    x: safeNum(c.getState_X ? c.getState_X() : 0, 0),
+    y: safeNum(c.getState_Y ? c.getState_Y() : 0, 0),
+    rotation: safeNum(c.getState_Rotation ? c.getState_Rotation() : 0, 0),
     pins,
   });
 }
+
+const standalonePads = [];
+try {
+  const allPadsEval = (await eda.pcb_PrimitivePad.getAll()) || [];
+  for (const p of allPadsEval) {
+    const padId = p.getState_PrimitiveId ? p.getState_PrimitiveId() : '';
+    if (componentPadIds.has(padId)) continue;
+    standalonePads.push({
+      id: padId,
+      net: p.getState_Net ? p.getState_Net() : null,
+      x: safeNum(p.getState_X ? p.getState_X() : 0, 0),
+      y: safeNum(p.getState_Y ? p.getState_Y() : 0, 0),
+      layer: safeNum(p.getState_Layer ? p.getState_Layer() : 12, 12),
+      rotation: safeNum(p.getState_Rotation ? p.getState_Rotation() : 0, 0),
+      pad: p.getState_Pad ? p.getState_Pad() : null,
+      hole: p.getState_Hole ? p.getState_Hole() : null,
+    });
+  }
+} catch (_) {}
 
 // 7. Capture rendered PCB image for human verification & demo evidence
 let screenshotBase64 = null;
@@ -251,6 +291,7 @@ return {
   pours,
   keepouts,
   silkscreens,
+  standalonePads,
   netLengthsMil,
   diffPairs,
   components,

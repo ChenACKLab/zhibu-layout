@@ -52,7 +52,7 @@ class RoutingViaProfile(BaseModel):
     crystal_no_pour_margin_mm: float = Field(default=0.45, ge=0.15, le=2.0)
     crystal_via_fence_spacing_mm: float = Field(default=2.2, ge=1.0, le=6.0)
     enable_decoupling_gnd_vias: bool = True
-    decoupling_gnd_via_max_dist_mm: float = Field(default=1.4, ge=0.6, le=3.5)
+    decoupling_gnd_via_max_dist_mm: float = Field(default=2.0, ge=0.6, le=3.5)
     enable_thermal_vias: bool = True
     enable_board_stitching_vias: bool = True
     stitching_via_pitch_mm: float = Field(default=7.0, ge=2.5, le=20.0)

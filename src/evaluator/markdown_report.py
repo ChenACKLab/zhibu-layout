@@ -5,6 +5,10 @@ from __future__ import annotations
 from src.schemas.eval_report import EvalReport
 
 
+def _md_cell(val: object) -> str:
+    return str(val).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
 def render_eval_markdown(report: EvalReport) -> str:
     m = report.metrics
     ps = report.pass_status
@@ -50,7 +54,7 @@ def render_eval_markdown(report: EvalReport) -> str:
     for ck in report.constraint_checks:
         icon = "✅" if ck.passed else "❌"
         lines.append(
-            f"| `{ck.constraint_id}` | `{ck.source_level}` | {icon} | `{ck.measured_value}` | `{ck.threshold_value}` | {ck.detail} |"
+            f"| `{_md_cell(ck.constraint_id)}` | `{_md_cell(ck.source_level)}` | {icon} | `{_md_cell(ck.measured_value)}` | `{_md_cell(ck.threshold_value)}` | {_md_cell(ck.detail)} |"
         )
     lines.append("")
 
@@ -59,7 +63,7 @@ def render_eval_markdown(report: EvalReport) -> str:
         lines.extend([
             "## 四、电气载流与 DFM 工程计算书",
             "",
-            f"> **工艺画像**：`{eng.profile_name}` | 外层铜厚 `{eng.copper_thickness_oz} oz` | 允许温升 `ΔT = {eng.temp_rise_c:.0f} °C`（IPC-2152 / 焊盘几何双重受限模型）",
+            f"> **工艺画像**：`{_md_cell(eng.profile_name)}` | 外层铜厚 `{eng.copper_thickness_oz} oz` | 允许温升 `ΔT = {eng.temp_rise_c:.0f} °C`（IPC-2152 / 焊盘几何双重受限模型）",
             "",
         ])
 
@@ -78,14 +82,17 @@ def render_eval_markdown(report: EvalReport) -> str:
                 )
                 pour_str = (
                     "内电层" if pv.has_inner_power_plane
-                    else ("局部电源铜皮" if pv.has_local_power_pour else "走线主干")
+                    else (
+                        "局部电源铜皮" if pv.has_local_power_pour
+                        else ("走线主干" if pv.measured_max_width_mm is not None else "无铜皮/无走线")
+                    )
                 )
                 icon = "✅" if pv.ampacity_passed else "❌"
                 lines.append(
-                    f"| `{pv.net_name}` | `{pv.expected_current_a:.2f} A` | `{pv.copper_oz} oz / {pv.temp_rise_c:.0f}°C` "
+                    f"| `{_md_cell(pv.net_name)}` | `{pv.expected_current_a:.2f} A` | `{pv.copper_oz} oz / {pv.temp_rise_c:.0f}°C` "
                     f"| `{pv.ipc_min_width_mm:.3f} mm` | `{pv.min_pad_escape_mm:.3f} mm` "
-                    f"| `{pv.planned_trunk_width_mm:.3f} mm` ({pv.planned_delivery_mode}) "
-                    f"| `{pv.planned_pad_connection}` | {meas_str} | {pour_str} | {icon} |"
+                    f"| `{pv.planned_trunk_width_mm:.3f} mm` ({_md_cell(pv.planned_delivery_mode)}) "
+                    f"| `{_md_cell(pv.planned_pad_connection)}` | {meas_str} | {pour_str} | {icon} |"
                 )
             lines.append("")
 
@@ -100,15 +107,20 @@ def render_eval_markdown(report: EvalReport) -> str:
                 f"| 丝印碰撞数（共检 `{eng.silkscreen_checked_count}` 项） | **`{eng.silkscreen_collision_count}`** | `0`（不压焊盘/过孔/安装孔/丝印互叠） | {'✅' if eng.silkscreen_collision_count == 0 else '❌'} |"
             )
             lines.append(
-                f"| 丝印倒置数（非 0°/90° 朝向） | **`{eng.silkscreen_upside_down_count}`** | `0`（严格正向可读） | {'✅' if eng.silkscreen_upside_down_count == 0 else '❌'} |"
+                f"| 丝印倒置数（非规范朝向） | **`{eng.silkscreen_upside_down_count}`** | `0`（严格正向可读） | {'✅' if eng.silkscreen_upside_down_count == 0 else '❌'} |"
             )
         else:
             lines.append("| 丝印物理核验 | `N/A（未采集丝印图元）` | `0 碰撞 / 0 倒置` | — |")
 
         if eng.decoupling_gnd_via_avg_dist_mm is not None:
+            max_str = (
+                f"{eng.decoupling_gnd_via_max_dist_mm:.2f} mm"
+                if eng.decoupling_gnd_via_max_dist_mm is not None
+                else "N/A"
+            )
             dec_via_ok = (eng.decoupling_gnd_via_max_dist_mm or 0.0) <= 3.0
             lines.append(
-                f"| 去耦电容 GND 焊盘→最近地过孔 | 平均 `{eng.decoupling_gnd_via_avg_dist_mm:.2f} mm` / 最大 `{eng.decoupling_gnd_via_max_dist_mm:.2f} mm` | 就近打地孔缩短回流 | {'✅' if dec_via_ok else '⚠️'} |"
+                f"| 去耦电容 GND 焊盘→最近地过孔 | 平均 `{eng.decoupling_gnd_via_avg_dist_mm:.2f} mm` / 最大 `{max_str}` | 就近打地孔缩短回流 | {'✅' if dec_via_ok else '⚠️'} |"
             )
 
         if eng.crystal_underneath_wire_crossings is not None:
@@ -128,7 +140,7 @@ def render_eval_markdown(report: EvalReport) -> str:
         ])
         for v in report.drc_violations[:25]:
             lines.append(
-                f"| `{v.rule_name}` | `{v.error_type}` | `({v.position_mm[0]:.2f}, {v.position_mm[1]:.2f})` | `{v.obj1}` | `{v.obj2}` | `{v.min_distance_mm}` / `{v.clearance_mm}` |"
+                f"| `{_md_cell(v.rule_name)}` | `{_md_cell(v.error_type)}` | `({v.position_mm[0]:.2f}, {v.position_mm[1]:.2f})` | `{_md_cell(v.obj1)}` | `{_md_cell(v.obj2)}` | `{v.min_distance_mm}` / `{v.clearance_mm}` |"
             )
         lines.append("")
 

@@ -9,12 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import LineString, MultiPoint, Point, Polygon
 
 from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
 from src.bridge.units import mil_to_mm, point_mil_to_mm
-from src.engine.power_calc import compute_power_net_plans
+from src.engine.power_calc import compute_ipc_trace_width_mm, compute_power_net_plans
 from src.engine.silkscreen import silkscreen_box_polygon
+from src.parser.board_parser import _extract_hole_diameter_mm
 from src.schemas.board_context import BoardContext
 from src.schemas.engineering_profile import EngineeringProfile, load_engineering_profile
 from src.schemas.eval_report import (
@@ -83,12 +84,14 @@ def _pad_polygon_mm(pin_raw: dict[str, Any]) -> Polygon:
             w_mm, h_mm = mil_to_mm(nums[0]), mil_to_mm(nums[1])
         elif len(nums) == 1:
             w_mm = h_mm = mil_to_mm(nums[0])
-    rot = abs(round(float(pin_raw.get("rotation", 0.0)))) % 180
-    if 45 <= rot <= 135:
-        w_mm, h_mm = h_mm, w_mm
-    hw = max(0.15, w_mm * 0.5 - 0.02)
-    hh = max(0.15, h_mm * 0.5 - 0.02)
-    return box(px - hw, py - hh, px + hw, py + hh)
+    rot = float(pin_raw.get("rotation", 0.0))
+    return _rotated_body_box_mm(px, py, max(0.30, w_mm - 0.04), max(0.30, h_mm - 0.04), rot)
+
+
+def _is_through_hole_pin_raw(pin_raw: dict[str, Any]) -> bool:
+    if int(pin_raw.get("layer", 1)) == 12:
+        return True
+    return _extract_hole_diameter_mm(pin_raw.get("hole")) > 0.05
 
 
 def _rotated_body_box_mm(
@@ -109,12 +112,15 @@ def _compute_physical_engineering_metrics(
     profile: EngineeringProfile,
     persisted_by_des: dict[str, dict[str, Any]],
     copper_layers: int,
+    ground_nets: set[str],
 ) -> PhysicalEngineeringMetrics:
     ctx_by_des = {c.designator: c for c in context.components}
+    has_lines_data = "lines" in raw
     raw_vias = list(raw.get("vias") or [])
     raw_lines = list(raw.get("lines") or [])
     raw_pours = list(raw.get("pours") or [])
     raw_silks = list(raw.get("silkscreens") or [])
+    raw_standalone_pads = list(raw.get("standalonePads") or [])
 
     # 1. Persisted vias in mm
     vias_mm: list[dict[str, Any]] = []
@@ -130,7 +136,7 @@ def _compute_physical_engineering_metrics(
                 "viaType": int(v.get("viaType", 0)),
             }
         )
-    gnd_vias_mm = [v for v in vias_mm if v["net"].upper() == "GND"]
+    gnd_vias_mm = [v for v in vias_mm if v["net"].upper() in ground_nets]
 
     # 2. Silkscreen geometric collision & upside-down orientation audit
     allowed_rots = {int(r) % 360 for r in profile.silkscreen.allowed_rotations_deg} or {0, 90}
@@ -144,15 +150,22 @@ def _compute_physical_engineering_metrics(
             for pin_raw in comp_raw.get("pins") or []:
                 ppoly = _pad_polygon_mm(pin_raw)
                 pl = int(pin_raw.get("layer", 1))
-                is_tht = pl == 12 or bool(pin_raw.get("hole"))
-                if is_tht:
+                if _is_through_hole_pin_raw(pin_raw):
                     pad_polys_by_silk[3].append(ppoly)
                     pad_polys_by_silk[4].append(ppoly)
                 else:
                     pad_polys_by_silk[4 if pl == 2 else 3].append(ppoly)
+        for sp_raw in raw_standalone_pads:
+            ppoly = _pad_polygon_mm(sp_raw)
+            pl = int(sp_raw.get("layer", 12))
+            if _is_through_hole_pin_raw(sp_raw):
+                pad_polys_by_silk[3].append(ppoly)
+                pad_polys_by_silk[4].append(ppoly)
+            else:
+                pad_polys_by_silk[4 if pl == 2 else 3].append(ppoly)
 
         hole_polys = [
-            Point(h.x_mm, h.y_mm).buffer(h.drill_diameter_mm * 0.5 + 0.35, quad_segs=6)
+            Point(h.x_mm, h.y_mm).buffer(max(h.keepout_radius_mm, h.drill_diameter_mm * 0.5 + 1.25), quad_segs=8)
             for h in context.board.mounting_holes
         ]
         via_polys = [
@@ -205,10 +218,9 @@ def _compute_physical_engineering_metrics(
 
     active_crystals = [d for d in crystal_des_list if d in persisted_by_des]
     if active_crystals:
-        ref_layer_id = 15 if copper_layers >= 4 else 2
         crystal_crossings = 0
-        crystal_fence_cnt = 0
         dists: list[float] = []
+        shared_fence_seen: set[int] = set()
 
         for xdes in active_crystals:
             xc_raw = persisted_by_des[xdes]
@@ -216,6 +228,11 @@ def _compute_physical_engineering_metrics(
             xd = xd_by_des.get(xdes)
             xx, xy = point_mil_to_mm(xc_raw.get("x", 0.0), xc_raw.get("y", 0.0))
             xrot = float(xc_raw.get("rotation", 0.0))
+            xtal_layer_id = 2 if int(xc_raw.get("layer", 1)) == 2 else 1
+            if copper_layers >= 4:
+                ref_layer_id = 15 if xtal_layer_id == 1 else (15 + copper_layers - 3)
+            else:
+                ref_layer_id = 2 if xtal_layer_id == 1 else 1
             bw = xc_ctx.body_size_mm.width if xc_ctx else 3.2
             bh = xc_ctx.body_size_mm.height if xc_ctx else 2.5
             xbody = _rotated_body_box_mm(xx, xy, bw, bh, xrot)
@@ -224,23 +241,31 @@ def _compute_physical_engineering_metrics(
             xtal_clk_nets = {
                 str(p.get("net"))
                 for p in (xc_raw.get("pins") or [])
-                if p.get("net") and str(p.get("net")).upper() != "GND"
+                if p.get("net") and str(p.get("net")).upper() not in ground_nets
             }
 
-            # Distance to MCU clock pins
+            # Distance to clock-connected IC (prioritize actual net-connected IC over arbitrary MCU!)
             target_mcu = xd.mcu_designator if (xd and xd.mcu_designator) else None
             if not target_mcu:
+                # Pass 1: find IC sharing xtal_clk_nets
                 for comp_d, comp_raw in persisted_by_des.items():
                     if comp_d == xdes:
                         continue
                     c_ctx = ctx_by_des.get(comp_d)
-                    if c_ctx and c_ctx.category_hint == "MCU":
-                        target_mcu = comp_d
-                        break
-                    if any(str(p.get("net")) in xtal_clk_nets for p in (comp_raw.get("pins") or [])):
-                        if c_ctx and c_ctx.designator.upper().startswith("U"):
+                    if c_ctx and (c_ctx.category_hint == "MCU" or c_ctx.designator.upper().startswith("U")):
+                        if any(str(p.get("net")) in xtal_clk_nets for p in (comp_raw.get("pins") or [])):
                             target_mcu = comp_d
                             break
+                # Pass 2: fallback to MCU category if nets were stripped
+                if not target_mcu:
+                    for comp_d in persisted_by_des:
+                        if comp_d == xdes:
+                            continue
+                        c_ctx = ctx_by_des.get(comp_d)
+                        if c_ctx and c_ctx.category_hint == "MCU":
+                            target_mcu = comp_d
+                            break
+
             if target_mcu and target_mcu in persisted_by_des:
                 mc_raw = persisted_by_des[target_mcu]
                 x_clk_pts = [
@@ -261,12 +286,13 @@ def _compute_physical_engineering_metrics(
                     mx, my = point_mil_to_mm(mc_raw.get("x", 0.0), mc_raw.get("y", 0.0))
                     dists.append(round(math.hypot(xx - mx, xy - my), 3))
 
-            # Adjacent reference-layer underneath non-GND / non-clock wire crossings
+            # Adjacent reference-layer & same-layer non-GND / non-clock wire crossings under crystal body
             for ln in raw_lines:
-                if int(ln.get("layer", 1)) != ref_layer_id:
+                llay = int(ln.get("layer", 1))
+                if llay not in (ref_layer_id, xtal_layer_id):
                     continue
                 lnet = str(ln.get("net") or "")
-                if lnet.upper() == "GND" or lnet in xtal_clk_nets:
+                if lnet.upper() in ground_nets or lnet in xtal_clk_nets:
                     continue
                 p1 = point_mil_to_mm(ln.get("x1", 0.0), ln.get("y1", 0.0))
                 p2 = point_mil_to_mm(ln.get("x2", 0.0), ln.get("y2", 0.0))
@@ -275,19 +301,37 @@ def _compute_physical_engineering_metrics(
                 if LineString([p1, p2]).intersects(xbody):
                     crystal_crossings += 1
 
-            # Crystal GND via fence count (persisted GND vias within 0.5..5.5 mm of crystal/load-cap cluster)
-            cluster_pts = [(xx, xy)]
-            if xd:
-                for lc in xd.load_cap_designators:
-                    if lc in persisted_by_des:
-                        cluster_pts.append(point_mil_to_mm(persisted_by_des[lc]["x"], persisted_by_des[lc]["y"]))
-            fence_seen: set[int] = set()
-            for idx_v, gv in enumerate(gnd_vias_mm):
-                dmin = min(math.hypot(gv["x"] - cx, gv["y"] - cy) for cx, cy in cluster_pts)
-                if 0.5 <= dmin <= 5.5:
-                    fence_seen.add(idx_v)
-            crystal_fence_cnt += len(fence_seen)
+            # Auto-discover load caps when crystal_protections omitted them; count perimeter GND vias without double-counting
+            load_caps = list(xd.load_cap_designators) if xd else []
+            if not load_caps and xtal_clk_nets:
+                for oc in context.components:
+                    if oc.designator.startswith("C") and oc.designator in persisted_by_des:
+                        if any(p.net in xtal_clk_nets for p in oc.pins):
+                            load_caps.append(oc.designator)
 
+            cluster_polys = [xbody]
+            for lc in load_caps:
+                if lc in persisted_by_des:
+                    lc_raw = persisted_by_des[lc]
+                    lc_ctx = ctx_by_des.get(lc)
+                    lx, ly = point_mil_to_mm(lc_raw.get("x", 0.0), lc_raw.get("y", 0.0))
+                    cluster_polys.append(
+                        _rotated_body_box_mm(
+                            lx,
+                            ly,
+                            lc_ctx.body_size_mm.width if lc_ctx else 1.8,
+                            lc_ctx.body_size_mm.height if lc_ctx else 1.0,
+                            float(lc_raw.get("rotation", 0.0)),
+                        )
+                    )
+            hull_pts = [pt for poly in cluster_polys for pt in poly.exterior.coords]
+            cluster_hull = MultiPoint(hull_pts).convex_hull
+            for idx_v, gv in enumerate(gnd_vias_mm):
+                d_hull = cluster_hull.distance(Point(gv["x"], gv["y"]))
+                if 0.05 <= d_hull <= 3.0:
+                    shared_fence_seen.add(idx_v)
+
+        crystal_fence_cnt = len(shared_fence_seen)
         if dists:
             crystal_mcu_dist = round(max(dists), 3)
 
@@ -301,7 +345,7 @@ def _compute_physical_engineering_metrics(
             gnd_pins = [
                 point_mil_to_mm(p["x"], p["y"])
                 for p in (cap_raw.get("pins") or [])
-                if p.get("net") and str(p.get("net")).upper() == "GND"
+                if p.get("net") and str(p.get("net")).upper() in ground_nets
             ]
             if not gnd_pins:
                 continue
@@ -315,43 +359,78 @@ def _compute_physical_engineering_metrics(
     dec_gnd_avg = round(sum(dec_gnd_dists) / len(dec_gnd_dists), 3) if dec_gnd_dists else None
     dec_gnd_max = round(max(dec_gnd_dists), 3) if dec_gnd_dists else None
 
-    # 5. Power net ampacity & copper pour verification vs IPC-2152/2221 + pad geometry
+    # 5. Power net ampacity & copper pour verification vs IPC-2152/2221 + pad geometry (length-weighted & layer-aware!)
     power_plans = compute_power_net_plans(context, plan, profile)
-    widths_by_net: dict[str, list[float]] = {}
+    segs_by_net: dict[str, list[tuple[float, float, int]]] = {}
     for ln in raw_lines:
         net_n = str(ln.get("net") or "")
         if not net_n:
             continue
+        p1 = point_mil_to_mm(ln.get("x1", 0.0), ln.get("y1", 0.0))
+        p2 = point_mil_to_mm(ln.get("x2", 0.0), ln.get("y2", 0.0))
+        seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
         w_mm = round(mil_to_mm(float(ln.get("width", 8.0))), 4)
-        widths_by_net.setdefault(net_n, []).append(w_mm)
+        lay = int(ln.get("layer", 1))
+        segs_by_net.setdefault(net_n, []).append((seg_len, w_mm, lay))
 
     power_verifs: list[PowerNetVerification] = []
     for pspec in power_plans:
-        w_list = widths_by_net.get(pspec.net_name) or []
+        segs = segs_by_net.get(pspec.net_name) or []
+        w_list = [w for _, w, _ in segs]
         meas_min = round(min(w_list), 4) if w_list else None
         meas_max = round(max(w_list), 4) if w_list else None
         has_local_pour = any(
-            str(pr.get("net") or "") == pspec.net_name and int(pr.get("layer", 0)) in (1, 2)
+            str(pr.get("net") or "") == pspec.net_name
+            and int(pr.get("layer", 0)) in (1, 2)
+            and pr.get("hasPolygon", True) is not False
             for pr in raw_pours
         )
         has_inner_plane = any(
-            str(pr.get("net") or "") == pspec.net_name and int(pr.get("layer", 0)) >= 15
+            str(pr.get("net") or "") == pspec.net_name
+            and int(pr.get("layer", 0)) >= 15
+            and pr.get("hasPolygon", True) is not False
             for pr in raw_pours
+        )
+
+        w_ipc_outer = compute_ipc_trace_width_mm(
+            pspec.expected_current_a,
+            copper_oz=profile.electrical.copper_thickness_oz,
+            temp_rise_c=profile.electrical.temp_rise_c,
+            is_internal=False,
+        )
+        w_ipc_inner = compute_ipc_trace_width_mm(
+            pspec.expected_current_a,
+            copper_oz=profile.electrical.inner_copper_thickness_oz,
+            temp_rise_c=profile.electrical.temp_rise_c,
+            is_internal=True,
         )
 
         if has_local_pour or has_inner_plane:
             amp_ok = True
             carrier_txt = "内电层供电" if has_inner_plane else "高优先级局部电源铜皮"
-            detail = f"{carrier_txt}承载 {pspec.expected_current_a:.2f}A (IPC要求 ≥ {pspec.ipc_min_width_mm:.3f}mm); 走线实测 {meas_min}~{meas_max}mm"
-        elif meas_max is not None:
-            amp_ok = (meas_max + 0.025) >= pspec.ipc_min_width_mm
-            detail = (
-                f"实测主干最大线宽 {meas_max:.3f}mm {'≥' if amp_ok else '<'} IPC最小线宽 {pspec.ipc_min_width_mm:.3f}mm"
-                f"（细脚颈缩最小 {meas_min:.3f}mm）"
+            tr_txt = f"走线实测 {meas_min:.3f}~{meas_max:.3f}mm" if (meas_min is not None and meas_max is not None) else "全铜皮直连"
+            detail = f"{carrier_txt}承载 {pspec.expected_current_a:.2f}A (IPC要求 ≥ {pspec.ipc_min_width_mm:.3f}mm); {tr_txt}"
+        elif segs:
+            total_len = sum(max(sl, 0.01) for sl, _, _ in segs)
+            compliant_len = sum(
+                max(sl, 0.01)
+                for sl, w, lay in segs
+                if (w + 0.025) >= (w_ipc_inner if lay >= 15 else w_ipc_outer)
             )
+            compliant_ratio = compliant_len / max(total_len, 1e-6)
+            # Require at least 65% of routed power trace length to meet layer-appropriate W_ipc
+            # (allows short fine-pitch neck-down entries without letting an undersized trunk slip past!)
+            amp_ok = compliant_ratio >= 0.65 and (meas_max is not None and (meas_max + 0.025) >= pspec.ipc_min_width_mm)
+            detail = (
+                f"达标载流线长占比 {compliant_ratio*100:.0f}%（实测 {meas_min:.3f}~{meas_max:.3f}mm, "
+                f"IPC要求 ≥ {pspec.ipc_min_width_mm:.3f}mm）"
+            )
+        elif has_lines_data:
+            amp_ok = False
+            detail = f"未检测到电源铜皮或走线（IPC要求 ≥ {pspec.ipc_min_width_mm:.3f}mm）"
         else:
             amp_ok = True
-            detail = f"IPC最小线宽 {pspec.ipc_min_width_mm:.3f}mm / 规划主干 {pspec.trunk_width_mm:.3f}mm（未提供走线明细）"
+            detail = f"IPC最小线宽 {pspec.ipc_min_width_mm:.3f}mm / 规划主干 {pspec.trunk_width_mm:.3f}mm（轻量评估模式）"
 
         power_verifs.append(
             PowerNetVerification(
@@ -463,6 +542,7 @@ def build_eval_report_from_raw(
     persisted_by_des = {str(c.get("designator") or ""): c for c in (raw.get("components") or [])}
     ctx_by_des = {c.designator: c for c in context.components}
     copper_layers = int(raw.get("copperLayerCount") or context.stackup.copper_layer_count)
+    ground_nets = {n.name.upper() for n in context.nets if n.net_type == "GROUND"} | {"GND"}
 
     # 100% Physical Geometric Engineering Audit (silkscreen, crystal, decoupling GND via, power ampacity)
     eng_metrics = _compute_physical_engineering_metrics(
@@ -472,8 +552,11 @@ def build_eval_report_from_raw(
         profile=eff_profile,
         persisted_by_des=persisted_by_des,
         copper_layers=copper_layers,
+        ground_nets=ground_nets,
     )
     power_verif_by_net = {pv.net_name: pv for pv in eng_metrics.power_net_verifications}
+    has_pours_data = "pours" in raw
+    has_vias_data = "vias" in raw
     raw_pours = list(raw.get("pours") or [])
     raw_vias = list(raw.get("vias") or [])
 
@@ -485,7 +568,7 @@ def build_eval_report_from_raw(
         if ctx_c and ctx_c.category_hint == "MOUNTING":
             continue
         is_tht = (ctx_c is not None and ctx_c.mount_type in {"THT", "MIXED"}) or any(
-            bool(p.get("hole")) for p in (comp_raw.get("pins") or [])
+            _is_through_hole_pin_raw(p) for p in (comp_raw.get("pins") or [])
         )
         if is_tht:
             tht_cnt += 1
@@ -678,7 +761,7 @@ def build_eval_report_from_raw(
             cap_ok = (max_cap_d is None) or (max_cap_d <= filter_thr)
             passed = cap_ok and amp_all_ok
             pwr_summary = "; ".join(
-                f"{pv.net_name}({'铜皮' if (pv.has_local_power_pour or pv.has_inner_power_plane) else f'{pv.measured_max_width_mm}mm'}/IPC≥{pv.ipc_min_width_mm:.2f}mm)"
+                f"{pv.net_name}({'铜皮' if (pv.has_local_power_pour or pv.has_inner_power_plane) else (f'{pv.measured_max_width_mm:.3f}mm' if pv.measured_max_width_mm is not None else '无走线')}/IPC≥{pv.ipc_min_width_mm:.2f}mm)"
                 for pv in rel_pvs
             )
             detail_parts = []
@@ -697,11 +780,31 @@ def build_eval_report_from_raw(
                 )
             )
         elif c.category == "STACKUP_REFERENCE":
-            if raw_pours:
-                gnd_layers = sorted({int(pr.get("layer", 0)) for pr in raw_pours if str(pr.get("net") or "").upper() == "GND"})
-                pwr_planes = sorted({int(pr.get("layer", 0)) for pr in raw_pours if int(pr.get("layer", 0)) >= 15 and str(pr.get("net") or "").upper() != "GND"})
-                min_gnd_layers = 2 if copper_layers >= 2 else 1
-                passed = len(gnd_layers) >= min_gnd_layers
+            if has_pours_data:
+                gnd_layers = sorted(
+                    {
+                        int(pr.get("layer", 0))
+                        for pr in raw_pours
+                        if str(pr.get("net") or "").upper() in ground_nets and pr.get("hasPolygon", True) is not False
+                    }
+                )
+                pwr_planes = sorted(
+                    {
+                        int(pr.get("layer", 0))
+                        for pr in raw_pours
+                        if int(pr.get("layer", 0)) >= 15
+                        and str(pr.get("net") or "").upper() not in ground_nets
+                        and pr.get("hasPolygon", True) is not False
+                    }
+                )
+                if copper_layers >= 4:
+                    # 4L+: require at least one dedicated inner ground plane (>=15)
+                    has_inner_gnd = any(lid >= 15 for lid in gnd_layers)
+                    passed = has_inner_gnd
+                    min_req = 1
+                else:
+                    min_req = 2 if copper_layers >= 2 else 1
+                    passed = len(gnd_layers) >= min_req
                 detail = f"实测 GND 参考铺铜层={gnd_layers}" + (f", 内电电源层={pwr_planes}" if pwr_planes else "")
                 checks.append(
                     ConstraintCheckResult(
@@ -709,7 +812,7 @@ def build_eval_report_from_raw(
                         source_level=c.source_level,
                         passed=passed,
                         measured_value=len(gnd_layers),
-                        threshold_value=min_gnd_layers,
+                        threshold_value=min_req,
                         detail=detail,
                     )
                 )
@@ -727,24 +830,26 @@ def build_eval_report_from_raw(
                 )
         elif c.category == "VIA_BUDGET":
             sig_net_types = {n.name: n.net_type for n in context.nets}
-            if raw_vias:
+            if has_vias_data:
                 sig_via_counts = Counter(
                     str(v.get("net") or "")
                     for v in raw_vias
-                    if sig_net_types.get(str(v.get("net") or ""), "SIGNAL") not in {"GROUND", "POWER"}
+                    if str(v.get("net") or "").strip()
+                    and str(v.get("net") or "").upper() not in ground_nets
+                    and sig_net_types.get(str(v.get("net") or ""), "SIGNAL") not in {"GROUND", "POWER"}
                 )
                 max_sig_vias = max(sig_via_counts.values()) if sig_via_counts else 0
-                budget = max(2, int(c.params.get("max_vias_per_signal_net", plan.via_policy.max_vias_per_signal_net)))
-                # Allow +1 escape tolerance on dense pins while reporting exact real max
-                passed = max_sig_vias <= budget + 1
+                budget = int(c.params.get("max_vias_per_signal_net", plan.via_policy.max_vias_per_signal_net))
+                eff_budget = budget + 1
+                passed = max_sig_vias <= eff_budget
                 checks.append(
                     ConstraintCheckResult(
                         constraint_id=c.constraint_id,
                         source_level=c.source_level,
                         passed=passed,
                         measured_value=max_sig_vias,
-                        threshold_value=budget,
-                        detail=f"普通信号单网最大过孔={max_sig_vias} (目标 ≤{budget}, 全板总过孔={via_count})",
+                        threshold_value=eff_budget,
+                        detail=f"普通信号单网最大过孔={max_sig_vias} (规划 {budget} / 含逃逸容差 ≤{eff_budget}, 全板总过孔={via_count})",
                     )
                 )
             else:
@@ -855,7 +960,28 @@ def build_eval_report_from_raw(
     if not constraints_pass:
         blocking_reasons.append(f"约束遵从率 {compliance_rate*100:.1f}% 低于目标阈值 85.0%")
 
-    overall_pass = drc_zero_pass and routing_complete_pass and constraints_pass
+    # Physical DFM gate: silkscreen collisions/upside-down & power ampacity failures block PASS and feed back!
+    physical_dfm_pass = True
+    if eng_metrics.silkscreen_checked_count > 0:
+        if eng_metrics.silkscreen_collision_count > 0:
+            physical_dfm_pass = False
+            msg = f"丝印存在 {eng_metrics.silkscreen_collision_count} 处与焊盘/过孔/安装孔或丝印互叠碰撞"
+            blocking_reasons.append(msg)
+            feedback.append(f"{msg}，请调整拥挤器件间距或开启/复核丝印合法化。")
+        if eng_metrics.silkscreen_upside_down_count > 0:
+            physical_dfm_pass = False
+            msg = f"丝印存在 {eng_metrics.silkscreen_upside_down_count} 处倒置/非规范朝向文字"
+            blocking_reasons.append(msg)
+            feedback.append(f"{msg}，请确保丝印旋转角严格落在允许集合内。")
+    failed_power = [pv for pv in eng_metrics.power_net_verifications if not pv.ampacity_passed]
+    if failed_power:
+        physical_dfm_pass = False
+        for pv in failed_power:
+            msg = f"电源网络 {pv.net_name} 载流未达标：{pv.detail}"
+            blocking_reasons.append(msg)
+            feedback.append(f"{msg}；建议启用 LOCAL_COPPER_POUR 或加粗主干走线。")
+
+    overall_pass = drc_zero_pass and routing_complete_pass and constraints_pass and physical_dfm_pass
 
     return EvalReport(
         schema_version="1.0",

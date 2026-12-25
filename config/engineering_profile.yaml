@@ -39,7 +39,7 @@ routing_and_vias:
   crystal_no_pour_margin_mm: 0.45      # 晶振本体外扩禁铺铜边距
   crystal_via_fence_spacing_mm: 2.2    # 晶振外围包地过孔间距
   enable_decoupling_gnd_vias: true     # 去耦电容 GND 焊盘旁主动落回流地孔
-  decoupling_gnd_via_max_dist_mm: 1.4  # 去耦 GND 焊盘到就近回流孔最大中心距
+  decoupling_gnd_via_max_dist_mm: 2.0  # 去耦 GND 焊盘到就近回流孔最大中心距
   enable_thermal_vias: true            # LDO/功率芯片大散热焊盘旁主动配热过孔
   enable_board_stitching_vias: true    # 布线完成后在板边及空白铜区补打 SUTURE 缝合地孔
   stitching_via_pitch_mm: 7.0          # 全板缝合地孔参考间距

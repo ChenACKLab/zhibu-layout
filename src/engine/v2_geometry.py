@@ -226,13 +226,16 @@ def build_v2_geometry_bundle(
                     )
                 )
 
-        ref_layer_id = 15 if context.stackup.copper_layer_count >= 4 else 2  # INNER_1 on 4L, BOTTOM on 2L
-
         for xd in xtal_directives:
             xp = legalized.placements.get(xd.crystal_designator)
             if not xp:
                 continue
             xtal_layer_id = 1 if xp.layer == "TOP" else 2
+            # Compute adjacent reference plane layer accurately for TOP or BOTTOM crystals across 2L/4L/6L+
+            if context.stackup.copper_layer_count >= 4:
+                ref_layer_id = 15 if xtal_layer_id == 1 else (15 + context.stackup.copper_layer_count - 3)
+            else:
+                ref_layer_id = 2 if xtal_layer_id == 1 else 1
             margin = profile.routing_and_vias.crystal_no_pour_margin_mm
 
             # TOP/component-layer NO_POURS keepout strictly around crystal body (does NOT block OSC_IN/OUT tracks!)
@@ -390,10 +393,18 @@ def build_v2_geometry_bundle(
             base_ang = math.atan2(out_dy, out_dx)
 
             best_via: tuple[float, float] | None = None
-            max_dist = max(profile.routing_and_vias.decoupling_gnd_via_max_dist_mm, 2.05)
-            for r_off in (0.95, 1.15, 1.35, 1.65, 2.05):
-                if r_off > max_dist + 0.05:
-                    continue
+            max_dist = float(profile.routing_and_vias.decoupling_gnd_via_max_dist_mm)
+            # Build dynamic candidate radii strictly bounded by user profile's decoupling_gnd_via_max_dist_mm
+            r_start = min(0.95, max_dist)
+            radii: list[float] = []
+            r_cur = r_start
+            while r_cur <= max_dist + 1e-6:
+                radii.append(round(r_cur, 3))
+                r_cur += 0.22
+            if not radii or (max_dist - radii[-1]) > 0.08:
+                radii.append(round(max_dist, 3))
+
+            for r_off in radii:
                 for k in range(16):
                     # Sweep outward angles first (0, +22.5, -22.5, +45, -45, ...)
                     step = ((k + 1) // 2) * (1 if k % 2 == 1 else -1) if k > 0 else 0

@@ -389,9 +389,10 @@ def build_silkscreen_plan(
             else:
                 static_obs[silk_layer].append(disk)
 
-    # Mounting holes (block both sides)
+    # Mounting holes (block both sides; cover full copper pad + screw-head keepout consistently with Module 5)
     for h in context.board.mounting_holes:
-        hdisk = Point(h.x_mm, h.y_mm).buffer(h.drill_diameter_mm * 0.5 + 0.80, quad_segs=8)
+        h_rad = max(h.keepout_radius_mm, h.drill_diameter_mm * 0.5 + 1.25)
+        hdisk = Point(h.x_mm, h.y_mm).buffer(h_rad, quad_segs=8)
         static_obs[TOP_SILKSCREEN_LAYER].append(hdisk)
         static_obs[BOTTOM_SILKSCREEN_LAYER].append(hdisk)
 
@@ -605,17 +606,8 @@ def build_silkscreen_plan(
             hcx = (bminx + bmaxx) * 0.5
             hcy = (bminy + bmaxy) * 0.5
             other_bodies_hdr = [poly.buffer(0.30) for d_name, poly in body_polys_by_layer[layer_id] if d_name != comp.designator]
-
-            if span_y >= span_x:
-                # Vertical column of pins -> normal is horizontal (±X), prefer side toward board center
-                inward_dx = 1.0 if board_cx >= hcx else -1.0
-                normals = [(inward_dx, 0.0), (-inward_dx, 0.0)]
-                preferred_rots = allowed_rots  # 0° horizontal reads cleanly beside vertical header!
-            else:
-                # Horizontal row of pins -> normal is vertical (±Y), prefer side toward board center
-                inward_dy = 1.0 if board_cy >= hcy else -1.0
-                normals = [(0.0, inward_dy), (0.0, -inward_dy)]
-                preferred_rots = allowed_rots  # Prefer upright 0° horizontal whenever labels fit cleanly beside pins!
+            is_dual_row = min(span_x, span_y) >= 1.5
+            is_vertical = span_y >= span_x
 
             # Compute uniform max half-extent across this header's labels so all pins align on one clean line!
             pin_labels_all = [
@@ -626,6 +618,22 @@ def build_silkscreen_plan(
             valid_texts = [lbl for _, _, lbl in pin_labels_all if lbl]
             if not valid_texts:
                 continue
+
+            if is_vertical:
+                inward_dx = 1.0 if board_cx >= hcx else -1.0
+                default_normals = [(inward_dx, 0.0), (-inward_dx, 0.0)]
+                preferred_rots = allowed_rots  # 0° horizontal reads cleanly beside vertical header!
+            else:
+                inward_dy = 1.0 if board_cy >= hcy else -1.0
+                default_normals = [(0.0, inward_dy), (0.0, -inward_dy)]
+                # On horizontal headers, prefer 0° when labels fit side-by-side within pin pitch;
+                # switch to 90° first only if horizontal text width exceeds inter-pin pitch!
+                max_tw_0 = max(silkscreen_text_extents_mm(t, pin_font_mm, 0)[0] for t in valid_texts)
+                if pitch is not None and (max_tw_0 + 0.25) > pitch and 90 in allowed_rots:
+                    preferred_rots = [90] + [r for r in allowed_rots if r != 90]
+                else:
+                    preferred_rots = allowed_rots
+
             ref_rot = preferred_rots[0]
             max_tw = max(silkscreen_text_extents_mm(t, pin_font_mm, ref_rot)[0] for t in valid_texts)
             max_th = max(silkscreen_text_extents_mm(t, pin_font_mm, ref_rot)[1] for t in valid_texts)
@@ -634,8 +642,20 @@ def build_silkscreen_plan(
                 if not lbl:
                     continue
 
+                # For dual-row headers (2xN), restrict each pin strictly to its OWN outward side of the
+                # header centerline so labels never cross over and get printed beside the opposite column's pin!
+                if is_dual_row:
+                    if is_vertical:
+                        out_dx = 1.0 if px >= hcx else -1.0
+                        pin_normals = [(out_dx, 0.0)]
+                    else:
+                        out_dy = 1.0 if py >= hcy else -1.0
+                        pin_normals = [(0.0, out_dy)]
+                else:
+                    pin_normals = default_normals
+
                 valid_pin_cands: list[tuple[float, float, float, int, Polygon]] = []
-                for side_idx, (nx, ny) in enumerate(normals):
+                for side_idx, (nx, ny) in enumerate(pin_normals):
                     # Anchor outside the header's actual body edge (clears J2 yellow silkscreen wall!)
                     if nx > 0.5:
                         edge_ref = bmaxx

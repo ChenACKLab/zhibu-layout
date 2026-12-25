@@ -8,6 +8,7 @@ from pathlib import Path
 from rich.console import Console
 
 from src.schemas import BoardContext, LayoutConstraints, LayoutPlan
+from src.schemas.engineering_profile import load_engineering_profile
 from src.schemas.eval_report import RunTelemetry
 
 from .board_evaluator import FreshSessionEvaluator
@@ -23,15 +24,17 @@ def main() -> None:
     parser.add_argument("--out", required=True, help="Output eval_report.json path")
     parser.add_argument("--md-out", default=None, help="Optional Markdown report path")
     parser.add_argument("--screenshot-out", default=None, help="Optional PNG preview path")
+    parser.add_argument("--profile", default=None, help="Optional engineering_profile.yaml path")
     parser.add_argument("--initial-ratlines", type=int, default=0)
     parser.add_argument("--run-id", default="eval-standalone")
     parser.add_argument("--iteration", type=int, default=1)
     args = parser.parse_args()
 
     console = Console()
-    ctx = BoardContext.model_validate_json(Path(args.context).read_text(encoding="utf-8"))
-    constraints = LayoutConstraints.model_validate_json(Path(args.constraints).read_text(encoding="utf-8"))
-    plan = LayoutPlan.model_validate_json(Path(args.plan).read_text(encoding="utf-8"))
+    ctx = BoardContext.model_validate_json(Path(args.context).read_text(encoding="utf-8-sig"))
+    constraints = LayoutConstraints.model_validate_json(Path(args.constraints).read_text(encoding="utf-8-sig"))
+    plan = LayoutPlan.model_validate_json(Path(args.plan).read_text(encoding="utf-8-sig"))
+    profile = load_engineering_profile(args.profile)
 
     telemetry = RunTelemetry(
         provider="google",
@@ -55,6 +58,7 @@ def main() -> None:
         telemetry=telemetry,
         initial_ratlines=args.initial_ratlines,
         screenshot_out_path=args.screenshot_out,
+        profile=profile,
     )
 
     out_path = Path(args.out)

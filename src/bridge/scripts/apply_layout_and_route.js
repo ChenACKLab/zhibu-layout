@@ -2011,9 +2011,11 @@ const silkscreenStats = {
   enabled: Boolean(silkscreenPlan && silkscreenPlan.enabled),
   designatorsUpdated: 0,
   designatorsPromotedFallback: 0,
+  designatorsUnresolvedCollision: 0,
   designatorsMissingAttr: 0,
   pinoutLabelsCreated: 0,
   pinoutLabelsUpdated: 0,
+  pinoutLabelsDeletedStale: 0,
   pinoutLabelsSkippedLiveCollision: 0,
   errors: [],
 };
@@ -2026,9 +2028,11 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
         if (Array.isArray(pg) && typeof pg[1] === 'number') {
           const w = Number(pg[1]) || 0;
           const h = typeof pg[2] === 'number' ? Number(pg[2]) : w;
-          const rot = pad.getState_Rotation ? Math.abs(Math.round(Number(pad.getState_Rotation()))) % 180 : 0;
-          if (rot >= 45 && rot <= 135) return { hx: h * 0.5, hy: w * 0.5 };
-          return { hx: w * 0.5, hy: h * 0.5 };
+          const rotDeg = pad.getState_Rotation ? Number(pad.getState_Rotation()) || 0 : 0;
+          const rad = (rotDeg * Math.PI) / 180;
+          const ca = Math.abs(Math.cos(rad));
+          const sa = Math.abs(Math.sin(rad));
+          return { hx: 0.5 * (w * ca + h * sa), hy: 0.5 * (w * sa + h * ca) };
         }
       } catch (_) {}
       return { hx: 16, hy: 16 };
@@ -2037,7 +2041,9 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
       try {
         const hg = pad.getState_Hole ? pad.getState_Hole() : null;
         if (Array.isArray(hg) && typeof hg[1] === 'number') {
-          return Number(hg[1]) * 0.5;
+          const d1 = Number(hg[1]) || 0;
+          const d2 = typeof hg[2] === 'number' ? (Number(hg[2]) || 0) : 0;
+          return Math.max(d1, d2) * 0.5;
         }
       } catch (_) {}
       return 0;
@@ -2119,6 +2125,41 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
     );
 
     const placedSilkRects = { 3: [], 4: [] };
+
+    // Read pre-existing silkscreen strings upfront:
+    // - Remove stale pinout-sized strings (<= 32 mil font, <= 4 chars) on layers 3/4 to prevent orphaned duplicates on re-run
+    // - Seed all remaining pre-existing user strings into placedSilkRects so designators/pinouts never overlap them!
+    const existingStrings = [];
+    const stalePinoutIds = [];
+    try {
+      const rawStrs = (await eda.pcb_PrimitiveString.getAll()) || [];
+      const plannedPinTexts = new Set((silkscreenPlan.pinoutLabels || []).map((l) => String(l.text || '')));
+      for (const s of rawStrs) {
+        const sid = s.getState_PrimitiveId ? s.getState_PrimitiveId() : '';
+        if (!sid) continue;
+        const slay = s.getState_Layer ? Number(s.getState_Layer()) : 3;
+        const sx = s.getState_X ? Number(s.getState_X()) : 0;
+        const sy = s.getState_Y ? Number(s.getState_Y()) : 0;
+        const stxt = s.getState_Text ? String(s.getState_Text() || '') : '';
+        const sfsize = s.getState_FontSize ? Number(s.getState_FontSize()) : 30;
+        const srot = s.getState_Rotation ? Number(s.getState_Rotation()) : 0;
+        if ((slay === 3 || slay === 4) && sfsize <= 32 && stxt.length <= 4 && plannedPinTexts.has(stxt)) {
+          stalePinoutIds.push(sid);
+          continue;
+        }
+        if (slay === 3 || slay === 4) {
+          placedSilkRects[slay].push(silkRectMil(sx, sy, stxt, sfsize, srot));
+        }
+        existingStrings.push({ id: sid, layer: slay, x: sx, y: sy, text: stxt, matched: false });
+      }
+      if (stalePinoutIds.length) {
+        try {
+          await eda.pcb_PrimitiveString.delete(stalePinoutIds);
+          silkscreenStats.pinoutLabelsDeletedStale = stalePinoutIds.length;
+        } catch (_) {}
+      }
+    } catch (_) {}
+
     const isLiveSilkFree = (xMil, yMil, text, fontSizeMil, rotDeg, layerId) => {
       const rc = silkRectMil(xMil, yMil, text, fontSizeMil, rotDeg);
       const copperLayer = layerId === 4 ? 2 : 1;
@@ -2171,13 +2212,18 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
       ];
       let chosen = allCands[0];
       let promoted = false;
+      let foundFree = false;
       for (let ci = 0; ci < allCands.length; ci++) {
         const cand = allCands[ci];
         if (isLiveSilkFree(cand.xMil, cand.yMil, spec.text, spec.fontSizeMil, cand.rotationDeg, layerId)) {
           chosen = cand;
           promoted = ci > 0;
+          foundFree = true;
           break;
         }
+      }
+      if (!foundFree) {
+        silkscreenStats.designatorsUnresolvedCollision += 1;
       }
       try {
         await eda.pcb_PrimitiveAttribute.modify(aid, {
@@ -2203,24 +2249,7 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
       }
     }
 
-    // 5.8b Create/update THT header pinout silkscreen labels (only when live-collision-free!)
-    const existingStrings = [];
-    try {
-      const rawStrs = (await eda.pcb_PrimitiveString.getAll()) || [];
-      for (const s of rawStrs) {
-        const sid = s.getState_PrimitiveId ? s.getState_PrimitiveId() : '';
-        if (!sid) continue;
-        existingStrings.push({
-          id: sid,
-          layer: s.getState_Layer ? Number(s.getState_Layer()) : 3,
-          x: s.getState_X ? Number(s.getState_X()) : 0,
-          y: s.getState_Y ? Number(s.getState_Y()) : 0,
-          text: s.getState_Text ? String(s.getState_Text() || '') : '',
-          matched: false,
-        });
-      }
-    } catch (_) {}
-
+    // 5.8b Create THT header pinout silkscreen labels (only when live-collision-free!)
     for (const lbl of (silkscreenPlan.pinoutLabels || [])) {
       const layerId = Number(lbl.layerId || 3);
       const allCands = [

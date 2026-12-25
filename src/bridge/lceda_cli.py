@@ -526,7 +526,7 @@ return false;
             wrapped = (
                 "return await (async (__CLI__) => {\n"
                 f"{orig_src}\n"
-                f"}})({{ args: {safe_json} }});\n"
+                f"}})({{ ...(typeof __CLI__ !== 'undefined' ? __CLI__ : {{}}), args: {safe_json} }});\n"
             )
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".js", encoding="utf-8", delete=False
