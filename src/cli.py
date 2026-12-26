@@ -513,6 +513,8 @@ def run_build(
     benchmark_csv: str | Path | None = None,
     fail_on_eval_fail: bool = False,
     headless: bool = True,
+    keep_open: bool = False,
+    watch_delay_ms: int = 350,
     cli: LcedaCli | None = None,
 ) -> dict[str, Any]:
     """Validate plan, execute Module 4 deterministic build + Module 5 independent fresh-session DRC eval."""
@@ -564,6 +566,8 @@ def run_build(
         router_preference=router_preference,
         autoroute_timeout_sec=route_timeout_sec,
         headless=headless,
+        keep_open=keep_open,
+        watch_delay_ms=watch_delay_ms,
     )
 
     if exec_res.v2_stats:
@@ -589,6 +593,7 @@ def run_build(
     )
 
     preview_path = out_root / "preview.png"
+    # Always run independent fresh-session DRC verification in headless mode so visible --keep-open stays undisturbed!
     report = evaluator.evaluate(
         eprj3_path=exec_res.output_eprj3_file,
         run_id=run_id,
@@ -600,7 +605,7 @@ def run_build(
         initial_ratlines=exec_res.initial_ratlines,
         screenshot_out_path=preview_path,
         profile=profile,
-        headless=headless,
+        headless=True,
     )
 
     rep_json_path = out_root / "eval_report.json"
@@ -715,7 +720,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bld.add_argument("--model", default="host-agent", help="Host LLM model label for telemetry")
     p_bld.add_argument("--benchmark-csv", default=None, help="Optional benchmark_summary.csv path to append telemetry")
     p_bld.add_argument("--fail-on-eval-fail", action="store_true", help="Exit with code 3 if overall_pass is false")
-    p_bld.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_bld.add_argument("--visible", action="store_true", help="Show live JLCEDA Pro GUI window and animate layout/routing stages")
+    p_bld.add_argument("--keep-open", action="store_true", help="With --visible, keep the finished PCB open in JLCEDA Pro for interactive inspection")
+    p_bld.add_argument("--watch-delay-ms", type=int, default=350, help="Pause duration (ms) between visual beats in --visible watch mode (default: 350)")
     p_bld.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
     return parser
@@ -822,6 +829,8 @@ def main(argv: list[str] | None = None) -> int:
             benchmark_csv=args.benchmark_csv,
             fail_on_eval_fail=args.fail_on_eval_fail,
             headless=not args.visible,
+            keep_open=args.keep_open,
+            watch_delay_ms=args.watch_delay_ms,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))

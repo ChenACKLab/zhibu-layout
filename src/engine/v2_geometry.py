@@ -11,7 +11,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from shapely.geometry import MultiPoint, Point, Polygon
+from shapely.geometry import MultiPoint, MultiPolygon, Point, Polygon, box as shapely_box
+from shapely.ops import unary_union
 
 from src.bridge.units import mm_to_mil
 from src.schemas.board_context import BoardContext, ComponentInfo
@@ -167,6 +168,80 @@ def _is_via_clear(
         if math.hypot(pv.x_mm - x, pv.y_mm - y) < min_via_spacing:
             return False
     return True
+
+
+def _build_orthogonal_power_pour_polygon(
+    anchor_groups: list[list[tuple[float, float]]],
+    *,
+    trunk_width_mm: float,
+    safe_pour_board: Polygon,
+    exclusions: list[Polygon],
+    non_power_pts: list[tuple[float, float]],
+) -> Polygon | None:
+    """Build a rectilinear + 45°-chamfered local power copper pour connecting anchor islands cleanly."""
+    if not anchor_groups:
+        return None
+
+    pad_margin = 0.85
+    corridor_hw = max(0.95, min(1.55, trunk_width_mm * 1.15))
+    shapes: list[Polygon] = []
+    centers: list[tuple[float, float]] = []
+
+    for pts in anchor_groups:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        shapes.append(shapely_box(min(xs) - pad_margin, min(ys) - pad_margin, max(xs) + pad_margin, max(ys) + pad_margin))
+        centers.append(((min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5))
+
+    def _l_corridor(a: tuple[float, float], b: tuple[float, float], horiz_first: bool) -> Polygon:
+        x1, y1 = a
+        x2, y2 = b
+        if horiz_first:
+            h_bar = shapely_box(min(x1, x2) - corridor_hw, y1 - corridor_hw, max(x1, x2) + corridor_hw, y1 + corridor_hw)
+            v_bar = shapely_box(x2 - corridor_hw, min(y1, y2) - corridor_hw, x2 + corridor_hw, max(y1, y2) + corridor_hw)
+        else:
+            v_bar = shapely_box(x1 - corridor_hw, min(y1, y2) - corridor_hw, x1 + corridor_hw, max(y1, y2) + corridor_hw)
+            h_bar = shapely_box(min(x1, x2) - corridor_hw, y2 - corridor_hw, max(x1, x2) + corridor_hw, y2 + corridor_hw)
+        return unary_union([h_bar, v_bar])
+
+    def _corridor_cost(poly: Polygon) -> float:
+        cost = 0.0
+        for ex in exclusions:
+            if poly.intersects(ex):
+                cost += poly.intersection(ex).area * 5.0
+        for nx, ny in non_power_pts:
+            if poly.contains(Point(nx, ny)):
+                cost += 1.0
+        return cost
+
+    for i in range(len(centers) - 1):
+        c1 = _l_corridor(centers[i], centers[i + 1], horiz_first=True)
+        c2 = _l_corridor(centers[i], centers[i + 1], horiz_first=False)
+        shapes.append(c1 if _corridor_cost(c1) <= _corridor_cost(c2) else c2)
+
+    merged = unary_union(shapes)
+    if not merged.is_valid:
+        merged = merged.buffer(0)
+
+    # Apply crisp 45-degree corner bevels while keeping all horizontal/vertical edges strictly rectilinear!
+    chamfer = 0.32
+    chamfered = merged.buffer(-chamfer, join_style="mitre").buffer(chamfer, join_style="bevel")
+    if not chamfered.is_empty:
+        merged = chamfered
+
+    merged = merged.intersection(safe_pour_board)
+    for ex in exclusions:
+        merged = merged.difference(ex)
+    if not merged.is_valid:
+        merged = merged.buffer(0)
+
+    if isinstance(merged, MultiPolygon):
+        polys = [g for g in merged.geoms if isinstance(g, Polygon) and not g.is_empty]
+        merged = max(polys, key=lambda g: g.area) if polys else Polygon()
+
+    if isinstance(merged, Polygon) and not merged.is_empty and merged.area >= 3.5:
+        return merged
+    return None
 
 
 def build_v2_geometry_bundle(
@@ -487,6 +562,70 @@ def build_v2_geometry_bundle(
                     if placed_for_ic >= 2:
                         break
 
+    # ---------------- 2.4 Fine-Pitch Multi-Pin SMD IC GND Fanout Vias (prevents Stage-2 signal/power cages!) ----------------
+    # Every GND/VSS pin on a multi-pin SMD IC (>= 8 pins, e.g. LQFP-48 / SOIC-16 / SSOP-24 / SOIC-8EP) gets a
+    # locked Stage-1.5 via + straight inward/outward pin-axis stub BEFORE Stage-2 routing starts!
+    for c in context.components:
+        if c.designator not in legalized.placements:
+            continue
+        if c.mount_type != "SMD" or len(c.pins) < 8:
+            continue
+        ic_p = legalized.placements[c.designator]
+        ic_layer_id = 1 if ic_p.layer == "TOP" else 2
+        gnd_pins = [p for p in c.pins if p.net and p.net.upper() == "GND"]
+        for gp in gnd_pins:
+            gpt = ic_p.pin_world_coords.get(gp.pad_number)
+            if not gpt:
+                continue
+            dx_in = ic_p.x_mm - gpt[0]
+            dy_in = ic_p.y_mm - gpt[1]
+            # Snap primary axis strictly orthogonal along the pin's inward/outward exit axis
+            # so fine-pitch 0.5mm LQFP/SSOP stubs never clip neighboring pads!
+            if abs(dx_in) >= abs(dy_in):
+                ux, uy = (1.0 if dx_in >= 0 else -1.0), 0.0
+            else:
+                ux, uy = 0.0, (1.0 if dy_in >= 0 else -1.0)
+            # Prefer inward into open IC belly first, then outward if belly is narrow (e.g. narrow SOIC/TSSOP)
+            cand_dirs = [(ux, uy), (-ux, -uy)]
+            placed_ic_via = False
+            for dir_x, dir_y in cand_dirs:
+                for dist_mm in (1.55, 1.85, 2.15, 1.30, 2.45):
+                    vx = gpt[0] + dir_x * dist_mm
+                    vy = gpt[1] + dir_y * dist_mm
+                    if _is_via_clear(
+                        vx,
+                        vy,
+                        via_r,
+                        safe_via_board,
+                        hole_obs,
+                        pad_obs,
+                        bundle.stage1_vias + bundle.crystal_fence_vias,
+                        crystal_no_pour_polys,
+                        min_via_spacing,
+                    ):
+                        # Verify midpoint of stub does not clip any non-GND pad obstacle
+                        mx, my = (gpt[0] + vx) * 0.5, (gpt[1] + vy) * 0.5
+                        mid_pt = Point(mx, my).buffer(0.10)
+                        if any(pnet != "GND" and mid_pt.intersects(ppoly) for _, pnet, ppoly in pad_obs):
+                            continue
+                        bundle.stage1_vias.append(
+                            ViaSpec(
+                                net="GND",
+                                x_mm=round(vx, 4),
+                                y_mm=round(vy, 4),
+                                drill_mm=via_h,
+                                diameter_mm=via_d,
+                                via_type=0,  # VIA (stackup-safe & locked at Stage 1.5!)
+                                role="IC_GND_FANOUT",
+                                stub_from_mm=(round(gpt[0], 4), round(gpt[1], 4)),
+                                stub_layer_id=ic_layer_id,
+                            )
+                        )
+                        placed_ic_via = True
+                        break
+                if placed_ic_via:
+                    break
+
     # ---------------- 2.5 Under-MCU Interior GND Stitching Vias (grounds 4-sided QFP/QFN interior TOP GND island!) ----------------
     for c in context.components:
         if c.designator not in legalized.placements:
@@ -554,22 +693,47 @@ def build_v2_geometry_bundle(
     next_priority = 1
     for pspec in power_plans:
         if pspec.delivery_mode == "LOCAL_COPPER_POUR":
+            anchor_groups: list[list[tuple[float, float]]] = []
             pts: list[tuple[float, float]] = []
             for des in pspec.pour_anchor_designators:
                 pl = legalized.placements.get(des)
                 comp = comp_map.get(des)
                 if not pl or not comp:
                     continue
-                for pin in comp.pins:
-                    if pin.net == pspec.net_name and pin.pad_number in pl.pin_world_coords:
-                        pts.append(pl.pin_world_coords[pin.pad_number])
+                comp_pts = [
+                    pl.pin_world_coords[pin.pad_number]
+                    for pin in comp.pins
+                    if pin.net == pspec.net_name and pin.pad_number in pl.pin_world_coords
+                ]
+                if comp_pts:
+                    anchor_groups.append(comp_pts)
+                    pts.extend(comp_pts)
             if len(pts) < 2:
                 continue
-            hull = MultiPoint(pts).convex_hull
-            pour_poly = hull.buffer(0.95, join_style="mitre").intersection(safe_pour_board)
-            for h in hole_obs + mixed_shell_exclusions:
-                pour_poly = pour_poly.difference(h)
-            if isinstance(pour_poly, Polygon) and not pour_poly.is_empty and pour_poly.area >= 3.5:
+
+            non_power_pts = [
+                pl.pin_world_coords[pin.pad_number]
+                for d_name, pl in legalized.placements.items()
+                for pin in comp_map[d_name].pins
+                if pin.net != pspec.net_name and pin.pad_number in pl.pin_world_coords
+            ]
+            pour_poly = _build_orthogonal_power_pour_polygon(
+                anchor_groups,
+                trunk_width_mm=pspec.trunk_width_mm,
+                safe_pour_board=safe_pour_board,
+                exclusions=hole_obs + mixed_shell_exclusions,
+                non_power_pts=non_power_pts,
+            )
+            if pour_poly is None:
+                # Fallback to convex hull if orthogonal corridor got fragmented by mounting holes
+                hull = MultiPoint(pts).convex_hull
+                cand = hull.buffer(0.95, join_style="mitre").intersection(safe_pour_board)
+                for h in hole_obs + mixed_shell_exclusions:
+                    cand = cand.difference(h)
+                if isinstance(cand, Polygon) and not cand.is_empty and cand.area >= 3.5:
+                    pour_poly = cand
+
+            if pour_poly is not None:
                 bundle.local_power_pours.append(
                     LocalPourSpec(
                         name=f"_ZP_PWR_{pspec.net_name}",

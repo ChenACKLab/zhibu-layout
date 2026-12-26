@@ -22,10 +22,17 @@ const crystalFenceVias = args.crystalFenceVias || [];
 const stitchingViaCandidates = args.stitchingViaCandidates || [];
 const localPowerPours = args.localPowerPours || [];
 const silkscreenPlan = args.silkscreenPlan || null;
+const watchMode = Boolean(args.watchMode);
+const watchDelayMs = watchMode ? Math.max(80, Number(args.watchDelayMs || 350)) : 0;
 const stagedPlan = args.stagedPlan || null;
 const powerRuleConfig = args.powerRuleConfig || null;
 const autoRouteTimeoutMs = Number(args.autoRouteTimeoutMs || 90000);
 const targetBoardName = args.boardName || null;
+
+const watchBeat = async (scale = 1.0) => {
+  if (!watchMode || watchDelayMs <= 0) return;
+  await new Promise((r) => setTimeout(r, Math.round(watchDelayMs * scale)));
+};
 
 const stageTimingsMs = {};
 const _tStartAll = Date.now();
@@ -58,6 +65,10 @@ const pcbTab = await eda.dmt_EditorControl.openDocument(targetPcb.uuid);
 if (pcbTab) {
   await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 30000);
   await eda.dmt_EditorControl.activateDocument(pcbTab);
+}
+if (watchMode) {
+  try { await eda.pcb_Document.zoomToBoardOutline(); } catch (_) {}
+  await watchBeat(1.6);
 }
 
 // 2. Clear existing routes, pours, and previous ZonePilot regions, then apply all component poses
@@ -118,26 +129,88 @@ try {
     if (zpRegIds.length) await eda.pcb_PrimitiveRegion.delete(zpRegIds);
   } catch (_) {}
 
-  for (const item of placements) {
-    const comp = byPid[item.primitiveId] || byDesignator[item.designator];
-    if (!comp) {
-      applyErrors.push(`Component not found in PCB: ${item.designator} (${item.primitiveId})`);
-      continue;
+  if (watchMode) {
+    // End cleanup command group first so JLCEDA Pro repaints every placement wave live on screen!
+    if (groupId) {
+      await eda.pcb_Document.commitCommandGroup(groupId);
+      groupId = null;
     }
-    const pid = comp.getState_PrimitiveId();
-    const res = await eda.pcb_PrimitiveComponent.modify(pid, {
-      layer: item.layerId,
-      x: item.xMil,
-      y: item.yMil,
-      rotation: item.rotationDeg,
-    });
-    if (!res) {
-      applyErrors.push(`modify() returned falsy for ${item.designator}`);
-    } else {
-      modifiedCount += 1;
+    try { await eda.pcb_Document.zoomToBoardOutline(); } catch (_) {}
+    await watchBeat(0.8);
+
+    // Live visual choreography: move components in logical hardware waves so engineer can watch!
+    const waveRank = (cat) => {
+      if (cat === 'INTERFACE_CONN') return 0;
+      if (cat === 'MCU' || cat === 'POWER_IC') return 1;
+      if (cat === 'CRYSTAL' || cat === 'PROTECTION' || cat === 'INDUCTOR') return 2;
+      if (cat === 'DECOUPLING_CAP') return 3;
+      return 4;
+    };
+    const orderedPlacements = [...placements].sort((a, b) => waveRank(a.category) - waveRank(b.category));
+    const waves = new Map();
+    for (const item of orderedPlacements) {
+      const w = waveRank(item.category);
+      if (!waves.has(w)) waves.set(w, []);
+      waves.get(w).push(item);
+    }
+    const waveKeys = [...waves.keys()].sort((a, b) => a - b);
+    for (const wk of waveKeys) {
+      let wgid = null;
+      try {
+        const wcg = await eda.pcb_Document.beginCommandGroup(`zonepilot-v2-wave-${wk}`);
+        wgid = wcg && wcg.groupId ? wcg.groupId : null;
+        for (const item of waves.get(wk)) {
+          const comp = byPid[item.primitiveId] || byDesignator[item.designator];
+          if (!comp) {
+            applyErrors.push(`Component not found in PCB: ${item.designator} (${item.primitiveId})`);
+            continue;
+          }
+          const pid = comp.getState_PrimitiveId();
+          const res = await eda.pcb_PrimitiveComponent.modify(pid, {
+            layer: item.layerId,
+            x: item.xMil,
+            y: item.yMil,
+            rotation: item.rotationDeg,
+          });
+          if (!res) {
+            applyErrors.push(`modify() returned falsy for ${item.designator}`);
+          } else {
+            modifiedCount += 1;
+          }
+        }
+        if (wgid) await eda.pcb_Document.commitCommandGroup(wgid);
+      } catch (wErr) {
+        if (wgid) { try { await eda.pcb_Document.rollbackCommandGroup(wgid); } catch (_) {} }
+        throw wErr;
+      }
+      await watchBeat(0.9);
+    }
+  } else {
+    for (const item of placements) {
+      const comp = byPid[item.primitiveId] || byDesignator[item.designator];
+      if (!comp) {
+        applyErrors.push(`Component not found in PCB: ${item.designator} (${item.primitiveId})`);
+        continue;
+      }
+      const pid = comp.getState_PrimitiveId();
+      const res = await eda.pcb_PrimitiveComponent.modify(pid, {
+        layer: item.layerId,
+        x: item.xMil,
+        y: item.yMil,
+        rotation: item.rotationDeg,
+      });
+      if (!res) {
+        applyErrors.push(`modify() returned falsy for ${item.designator}`);
+      } else {
+        modifiedCount += 1;
+      }
     }
   }
   if (groupId) await eda.pcb_Document.commitCommandGroup(groupId);
+  if (watchMode) {
+    try { await eda.pcb_Document.zoomToBoardOutline(); } catch (_) {}
+    await watchBeat(1.2);
+  }
 } catch (err) {
   if (groupId) {
     try { await eda.pcb_Document.rollbackCommandGroup(groupId); } catch (_) {}
@@ -269,7 +342,7 @@ async function runAutoRouteJob(routeProps, timeoutMs) {
       if (status.error) res.error = status.error;
       break;
     }
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 100));
   }
   if (res.state !== 'completed') {
     try { await eda.pcb_Document.cancelAutoJob(handle.jobId); } catch (_) {}
@@ -464,7 +537,7 @@ function ptToSegDist(px, py, x1, y1, x2, y2) {
 }
 
 // Helper: safely place a batch of vias (with optional direct GND pad->via stub) & DRC-prune conflicts
-async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false) {
+async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false, ignoreNoConnection = false) {
     const placedIds = [];
     const placedByRole = {};
     if (!viaSpecs || !viaSpecs.length) return { placedCount: 0, byRole: placedByRole, prunedAny: false, survivedIds: [] };
@@ -532,6 +605,7 @@ async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false)
           typeof vs.stubLayerId === 'number'
         ) {
           try {
+            const stubW = vs.role === 'IC_GND_FANOUT' ? 8 : 12;
             const stub = await eda.pcb_PrimitiveLine.create(
               vs.net || 'GND',
               vs.stubLayerId,
@@ -539,7 +613,7 @@ async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false)
               vs.stubFromYMil,
               vs.xMil,
               vs.yMil,
-              12,
+              stubW,
               Boolean(lockPlaced)
             );
             if (stub && stub.getState_PrimitiveId) {
@@ -565,6 +639,9 @@ async function placeVerifiedVias(viaSpecs, lockPlaced, rebuildBeforeDrc = false)
       const badViaIds = new Set();
       const badStubIds = new Set();
       for (const v of (drc?.violations || [])) {
+        // Before Stage-3 GND pours exist, unconnected GND return vias are expected to have 'No Connection'
+        // — only prune real physical clearance/pad/hole/via-size conflicts!
+        if (ignoreNoConnection && v.errorType === 'No Connection') continue;
         for (const objId of [v.obj1, v.obj2]) {
           if (placedSet.has(objId)) {
             badViaIds.add(objId);
@@ -759,11 +836,22 @@ if (routerMode === 'builtin') {
         routingInfo.stages[routingInfo.stages.length - 1].lockedSegs = lockedSegs;
         hasExistingTracks = lockedSegs > 0;
         markTime('stage1_high_speed');
+        await watchBeat(1.1);
       }
 
-      // Note: Decoupling GND, Thermal GND, Crystal Via Fence, and Stitching Vias are placed in Stage 3
-      // immediately after Stage 2 routing finishes (with live track clearance + pour-rebuild DRC pruning)
-      // so fine-pitch LQFP corner pins are never prematurely walled off before routing!
+      // STAGE 1.5: Lock regular (viaType === 0) Decoupling / Thermal / Crystal GND Return Vias BEFORE Stage 2!
+      // Ensures decoupling caps keep short (<= 2.0 mm) GND return vias and dramatically slashes Stage-3 GND escape work!
+      // (SUTURE vias like MCU_CENTER_GND / CRYSTAL_FENCE / BOARD_STITCH remain in Stage 3 so ULTRA_FAST never stalls.)
+      const preRouteStage1Vias = stage1Vias.filter((v) => Number(v.viaType || 0) === 0);
+      const postRouteStage1Vias = stage1Vias.filter((v) => Number(v.viaType || 0) !== 0);
+      if (preRouteStage1Vias.length > 0) {
+        const preRes = await placeVerifiedVias(preRouteStage1Vias, true, false, true);
+        viaStats.stage1PreRoute = { placedCount: preRes.placedCount, byRole: preRes.byRole || {} };
+        if (preRes.placedCount > 0) {
+          hasExistingTracks = true;
+        }
+        await watchBeat(0.9);
+      }
 
       // STAGE 2: Flexible Signal -> Power order (default AFTER_SIGNALS) or JOINT_WITH_CLASS_RULES
       const orderMode = stagedPlan.powerRoutingOrder || 'AFTER_SIGNALS';
@@ -787,6 +875,7 @@ if (routerMode === 'builtin') {
         );
         routingInfo.stages.push({ stage: 'stage2a_signals', nets: signalNets, ...st2a });
         hasExistingTracks = true;
+        await watchBeat(0.9);
 
         // Stage 2b: Power nets AFTER signals, with strictly calculated pad+IPC descending widths ladder + neck!
         const s2bSkip = ['GND', ...stage1Nets, ...signalNets];
@@ -808,12 +897,17 @@ if (routerMode === 'builtin') {
         routingInfo.stages.push({ stage: 'stage2b_power', nets: powerNets, ...st2b });
         routingInfo.state = st2b.state;
         routingInfo.progress = st2b.progress;
+        await watchBeat(0.9);
 
         // Check if any non-GND ratlines remain; if so, rip up ONLY unlocked Stage-2 tracks/vias
-        // (keeping Stage-1 locked high-speed traces 100% untouched!) and run Stage-2 joint negotiation.
+        // (keeping Stage-1 locked high-speed traces & Stage-1.5 locked decoupling vias 100% untouched!)
         try {
           await eda.pcb_Document.startCalculatingRatline();
-          await new Promise((r) => setTimeout(r, 500));
+          for (let wi = 0; wi < 12; wi++) {
+            const rst = await eda.pcb_Document.getCalculatingRatlineStatus();
+            if (!rst || rst === 'idle' || rst === 0 || (typeof rst === 'object' && !rst.active)) break;
+            await new Promise((r) => setTimeout(r, 60));
+          }
           const rlMid = await eda.pcb_Document.getRatlines({ limit: 200 });
           const unroutedNonGnd = [...new Set((rlMid?.items || []).map((x) => x.net).filter((n) => n && n !== 'GND'))];
           if (unroutedNonGnd.length > 0) {
@@ -878,9 +972,20 @@ if (routerMode === 'builtin') {
       }
     } else {
       // ==================== 4+ LAYER STACKUP-SAFE FASTER (0) PIPELINE ====================
+      // Place & lock regular (viaType === 0) decoupling/thermal GND return vias BEFORE 4L routing so
+      // every decoupling cap connects straight down to INNER_1 GND plane within <= 1.8 mm!
+      const preRoute4LVias = stage1Vias.filter((v) => Number(v.viaType || 0) === 0);
+      let hasLocked4L = false;
+      if (preRoute4LVias.length > 0) {
+        const preRes4L = await placeVerifiedVias(preRoute4LVias, true, false, true);
+        viaStats.stage1PreRoute = { placedCount: preRes4L.placedCount, byRole: preRes4L.byRole || {} };
+        hasLocked4L = preRes4L.placedCount > 0;
+        await watchBeat(0.9);
+      }
+
       const routeProps = {
         cornerStyle: 0,
-        existingPrimitiveMode: 'remove',
+        existingPrimitiveMode: hasLocked4L ? 'keep' : 'remove',
         optimization: routeOptimization,
         ignoreNets: ['GND'],
       };
@@ -897,6 +1002,7 @@ if (routerMode === 'builtin') {
       if (engineConfig && engineConfig.extraPairs && engineConfig.extraPairs.length) {
         diffTuneResults = await tuneDifferentialPairs();
       }
+      await watchBeat(1.0);
     }
   } catch (err) {
     routingInfo.backend = 'placement_only_fallback';
@@ -1011,38 +1117,42 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
       } catch (_) {}
     }
 
-    // Tag stage1Vias vs postRouteVias so priority order is preserved (stage1Vias win space first)
-    // and all vias share a SINGLE copper rebuild + DRC prune cycle!
+    // Tag ONLY remaining post-route stage1Vias (SUTURE vias like MCU_CENTER_GND; regular viaType=0
+    // decoupling/thermal/crystal GND vias were already placed & locked at Stage 1.5!)
+    const remainingStage1Vias = viaStats.stage1PreRoute
+      ? stage1Vias.filter((v) => Number(v.viaType || 0) !== 0)
+      : stage1Vias;
     const taggedCombinedVias = [
-      ...stage1Vias.map((v) => ({ ...v, role: `S1::${v.role || 'VIA'}` })),
+      ...remainingStage1Vias.map((v) => ({ ...v, role: `S1::${v.role || 'VIA'}` })),
       ...crystalFenceVias.map((v) => ({ ...v, role: `ST::${v.role || 'XTAL_FENCE'}` })),
       ...stitchingViaCandidates.map((v) => ({ ...v, role: `ST::${v.role || 'STITCH'}` })),
     ];
 
     let needPostPruneRebuild = false;
+    const s1RolesMerged = { ...(viaStats.stage1PreRoute?.byRole || {}) };
+    let s1CountMerged = Number(viaStats.stage1PreRoute?.placedCount || 0);
     if (taggedCombinedVias.length > 0) {
       const combRes = await placeVerifiedVias(taggedCombinedVias, false, true);
       needPostPruneRebuild = Boolean(combRes.prunedAny);
-      const s1Roles = {};
       const stRoles = {};
-      let s1Count = 0;
       let stCount = 0;
       for (const [k, cnt] of Object.entries(combRes.byRole || {})) {
         if (k.startsWith('S1::')) {
           const orig = k.slice(4);
-          s1Roles[orig] = (s1Roles[orig] || 0) + cnt;
-          s1Count += cnt;
+          s1RolesMerged[orig] = (s1RolesMerged[orig] || 0) + cnt;
+          s1CountMerged += cnt;
         } else if (k.startsWith('ST::')) {
           const orig = k.slice(4);
           stRoles[orig] = (stRoles[orig] || 0) + cnt;
           stCount += cnt;
         }
       }
-      viaStats.stage1 = { placedCount: s1Count, byRole: s1Roles };
+      viaStats.stage1 = { placedCount: s1CountMerged, byRole: s1RolesMerged };
       viaStats.stitch = { placedCount: stCount, byRole: stRoles };
     } else {
+      viaStats.stage1 = { placedCount: s1CountMerged, byRole: s1RolesMerged };
       await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 120));
     }
 
     if (bridgeIds.length > 0) {
@@ -1060,9 +1170,10 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
 
     if (needPostPruneRebuild) {
       await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 120));
     }
     markTime('stage3_pours_and_vias');
+    await watchBeat(1.1);
 
     // Helper: Transactional Stage-3 GND-only router link (4L FASTER first; 2L ULTRA_FAST only as last-resort fallback
     // after local GND escape dropper so 2L boards with solid pours never get bloated with 300mm daisy-chain GND tracks!)
@@ -1151,14 +1262,12 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
       } catch (_) {}
     }
 
-    // On 4+ layer boards (routeOptimization === 0), run 4L FASTER GND-via link FIRST (connects straight to INNER_1 GND plane in ~3s!).
-    if (routeOptimization !== 2) {
-      await runStage3GndLinkPass();
-    }
-
-    // Remove temporary connector shell autorouter keepouts now that all autorouting is finished
+    // Remove temporary connector shell autorouter keepouts now that Stage 2 routing is finished
     // (stage3_gnd_escape_dropper validates every candidate via live checkDetailed() against real NPTH holes,
     // while permanent Crystal NO_POURS/NO_WIRES keepouts remain intact!)
+    // On BOTH 2L and 4+L boards, run fast local GND escape dropper FIRST (drops direct GND vias to INNER_1/BOTTOM
+    // in ~1-3s instead of running a 25s full autoroute pass!), and ONLY invoke runStage3GndLinkPass() as a
+    // guaranteed last-resort fallback if any GND ratline still remains!
     if (tempKeepoutIds.length) {
       try { await eda.pcb_PrimitiveRegion.delete(tempKeepoutIds); tempKeepoutIds.length = 0; } catch (_) {}
     }
@@ -1242,9 +1351,19 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           y: p.getState_Y(),
         }));
 
-        // Respect board DRC minimum via size (default 12/24 mil) so Pass C/D never trigger Via Size errors!
+        // Respect board DRC minimum via & trace sizes so Pass A/B/C/D escape fine-pitch 0.5mm QFP pads cleanly!
         const minViaDrillMil = Number(engineConfig?.rules?.via?.h || 12);
         const minViaDiaMil = Number(engineConfig?.rules?.via?.d || 24);
+        const minTraceMil = Math.max(6, Number(engineConfig?.rules?.track?.w || 6));
+        const isFinePitchPad = (gp) => {
+          const lay = gp.layer === 2 ? 2 : 1;
+          return padCache.some(
+            (pc) =>
+              pc.id !== gp.id &&
+              (pc.layer === lay || pc.layer === 12) &&
+              Math.hypot(pc.x - gp.xMil, pc.y - gp.yMil) < 28.0
+          );
+        };
         const priorityAnglesDeg = [
           0, 90, 180, 270,
           45, 135, 225, 315,
@@ -1298,7 +1417,8 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
             for (const pc of padCache) {
               if (pc.id === gpId) continue;
               if ((pc.layer === stubLayer || pc.layer === 12) && pc.net !== 'GND') {
-                if (ptToSegDist(pc.x, pc.y, ax, ay, bx, by) < 12.5) return false;
+                const padThresh = wMil <= 6.5 ? 10.5 : 12.0;
+                if (ptToSegDist(pc.x, pc.y, ax, ay, bx, by) < padThresh) return false;
               }
             }
             for (const seg of escSegs) {
@@ -1306,7 +1426,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                 for (const t of [0.25, 0.5, 0.75, 1.0]) {
                   const sx = ax + t * (bx - ax);
                   const sy = ay + t * (by - ay);
-                  if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < halfW + seg.w * 0.5 + 4.5) {
+                  if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < halfW + seg.w * 0.5 + 3.5) {
                     return false;
                   }
                 }
@@ -1318,19 +1438,21 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
 
         const buildSameLayerCands = (gp) => {
           const stubLayer = gp.layer === 2 ? 2 : 1;
+          const finePitch = isFinePitchPad(gp);
+          const stubW = finePitch ? minTraceMil : 8;
           const straight = [];
           for (const deg of priorityAnglesDeg) {
             const ang = (deg * Math.PI) / 180.0;
-            for (const radMil of [80, 98, 62, 46]) {
+            for (const radMil of (finePitch ? [60, 82, 105, 44] : [80, 98, 62, 46])) {
               const tx = gp.xMil + radMil * Math.cos(ang);
               const ty = gp.yMil + radMil * Math.sin(ang);
               const segs = [[gp.xMil, gp.yMil, tx, ty]];
-              if (checkSameLayerSegs(gp.id, stubLayer, segs, 8)) {
+              if (checkSameLayerSegs(gp.id, stubLayer, segs, stubW)) {
                 const score = Math.min(
                   pointClearanceScore(gp.id, stubLayer, tx, ty, false),
                   pointClearanceScore(gp.id, stubLayer, (gp.xMil + tx) * 0.5, (gp.yMil + ty) * 0.5, false)
                 );
-                straight.push({ key: `S:${deg}:${radMil}`, segs, wMil: 8, score });
+                straight.push({ key: `S:${deg}:${radMil}:${stubW}`, segs, wMil: stubW, score });
                 break;
               }
             }
@@ -1338,27 +1460,31 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           straight.sort((a, b) => b.score - a.score);
 
           const doglegs = [];
+          const bends = finePitch ? [45, -45, 90, -90] : [45, -45];
+          const exitLens = finePitch ? [34.0, 26.0] : [30.0];
           for (const deg of [0, 90, 180, 270]) {
             const ang0 = (deg * Math.PI) / 180.0;
-            const mx = gp.xMil + 30.0 * Math.cos(ang0);
-            const my = gp.yMil + 30.0 * Math.sin(ang0);
-            for (const bend of [45, -45]) {
-              const ang1 = ((deg + bend) * Math.PI) / 180.0;
-              const ex = mx + 44.0 * Math.cos(ang1);
-              const ey = my + 44.0 * Math.sin(ang1);
-              const segs = [[gp.xMil, gp.yMil, mx, my], [mx, my, ex, ey]];
-              if (checkSameLayerSegs(gp.id, stubLayer, segs, 6)) {
-                doglegs.push({
-                  key: `D:${deg}:${bend}`,
-                  segs,
-                  wMil: 6,
-                  score: pointClearanceScore(gp.id, stubLayer, ex, ey, false),
-                });
+            for (const exitMil of exitLens) {
+              const mx = gp.xMil + exitMil * Math.cos(ang0);
+              const my = gp.yMil + exitMil * Math.sin(ang0);
+              for (const bend of bends) {
+                const ang1 = ((deg + bend) * Math.PI) / 180.0;
+                const ex = mx + 52.0 * Math.cos(ang1);
+                const ey = my + 52.0 * Math.sin(ang1);
+                const segs = [[gp.xMil, gp.yMil, mx, my], [mx, my, ex, ey]];
+                if (checkSameLayerSegs(gp.id, stubLayer, segs, minTraceMil)) {
+                  doglegs.push({
+                    key: `D:${deg}:${exitMil}:${bend}`,
+                    segs,
+                    wMil: minTraceMil,
+                    score: pointClearanceScore(gp.id, stubLayer, ex, ey, false),
+                  });
+                }
               }
             }
           }
           doglegs.sort((a, b) => b.score - a.score);
-          return [...straight.slice(0, 4), ...doglegs.slice(0, 2)];
+          return [...straight.slice(0, 4), ...doglegs.slice(0, 4)];
         };
 
         const buildViaCands = (gp) => {
@@ -1444,6 +1570,8 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
               .slice(0, 3);
 
             let picked = null;
+            const hasFinePitchNeighbor = isFinePitchPad(gp);
+            const passAW = hasFinePitchNeighbor ? minTraceMil : 7;
             for (const { v } of nearGndVias) {
               const candList = [];
               const dx = v.x - gp.xMil;
@@ -1453,23 +1581,17 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                 ? [[Math.sign(dx) || 1, 0], [0, Math.sign(dy) || 1]]
                 : [[0, Math.sign(dy) || 1], [Math.sign(dx) || 1, 0]];
               for (const [ux, uy] of exitAxes) {
-                for (const exitMil of [30.0, 22.0]) {
+                for (const exitMil of [34.0, 26.0]) {
                   const mx = gp.xMil + ux * exitMil;
                   const my = gp.yMil + uy * exitMil;
                   const segs = [[gp.xMil, gp.yMil, mx, my], [mx, my, v.x, v.y]];
-                  if (checkSameLayerSegs(gp.id, stubLayer, segs, 6)) {
-                    candList.push({ segs, wMil: 7 });
+                  if (checkSameLayerSegs(gp.id, stubLayer, segs, passAW)) {
+                    candList.push({ segs, wMil: passAW });
                     break;
                   }
                 }
               }
-              // Only allow direct diagonal segment when pad has no very close neighboring pad (< 26 mil pitch, e.g. LQFP-48)
-              const hasFinePitchNeighbor = padCache.some(
-                (pc) =>
-                  pc.id !== gp.id &&
-                  (pc.layer === stubLayer || pc.layer === 12) &&
-                  Math.hypot(pc.x - gp.xMil, pc.y - gp.yMil) < 26.0
-              );
+              // Only allow direct diagonal segment when pad has no very close neighboring pad (< 28 mil pitch, e.g. LQFP-48)
               if (!hasFinePitchNeighbor) {
                 const directSegs = [[gp.xMil, gp.yMil, v.x, v.y]];
                 if (checkSameLayerSegs(gp.id, stubLayer, directSegs, 8)) {
@@ -1573,8 +1695,9 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
 
         let latestDrc = await runBatchPassADirectViaLink(drcGnd);
 
-        // Pass B (Batch Try 1): 1 SINGLE batch wave across ALL remaining unrouted GND pads (1 pour rebuild!)
-        {
+        // Pass B (Batch Try 1, 2L only): 1 SINGLE batch wave across remaining unrouted GND pads (1 pour rebuild!)
+        // Skip Pass B on 4L+ boards (direct via to INNER_1 GND plane in Pass C is faster & cleaner!)
+        if (routeOptimization === 2) {
           const beforeWaveNoConnCount = (latestDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
           const remaining = extractUnroutedGndPads(latestDrc);
           if (remaining.length > 0) {
@@ -1709,8 +1832,10 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           }
         }
 
-        // Pass C (Batch Try 2): 1 SINGLE batch wave of DRC-compliant minVia + stub for remaining pads (1 pour rebuild!)
-        {
+        // Pass C (Batch Try 2, up to 2 waves C1 + C2): batch DRC-compliant minVia + stub for remaining pads!
+        // Keep ALL DRC-clean GND vias whenever postNoConnCount < beforeWaveNoConnCount (avoid deleting
+        // valid vias just because a nearby unconnected pad's MST ratline still points to this pad!).
+        for (let waveC = 0; waveC < 2; waveC++) {
           if (dirtyAfterLastRebuild) {
             await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
             pourRebuildsInDropper += 1;
@@ -1720,6 +1845,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           }
           const beforeWaveNoConnCount = (latestDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
           const remaining = extractUnroutedGndPads(latestDrc);
+          if (remaining.length === 0) break;
           if (remaining.length > 0) {
             const batchViaEntries = [];
             const batchVias = [];
@@ -1823,21 +1949,19 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
 
                 const delLinesPost = [];
                 const delViasPost = [];
+                const waveReducedNoConn = postNoConnCount < beforeWaveNoConnCount;
                 for (const ent of survivors) {
                   const hasErr = postBadObjIds.has(ent.vid) || postBadObjIds.has(ent.lid);
-                  const stillUnconn =
-                    postNoConnObjIds.has(ent.gp.id) ||
-                    postNoConnObjIds.has(ent.lid) ||
-                    postNoConnObjIds.has(ent.vid);
-                  if (hasErr) {
+                  const viaItselfUnconn = postNoConnObjIds.has(ent.vid);
+                  if (hasErr || viaItselfUnconn) {
                     markDrcFailed(ent.gp.id, ent.cand.key);
                     delLinesPost.push(ent.lid);
                     delViasPost.push(ent.vid);
                   } else if (
-                    stillUnconn ||
-                    postNoConnCount >= beforeWaveNoConnCount ||
+                    !waveReducedNoConn ||
                     unattributedNonConnC > baseErrCount
                   ) {
+                    // Do not ban key when only wave-level MST count stalled; Pass D will retry individually!
                     delLinesPost.push(ent.lid);
                     delViasPost.push(ent.vid);
                   } else {
@@ -1859,6 +1983,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
                 if (delLinesPost.length) { try { await eda.pcb_PrimitiveLine.delete(delLinesPost); } catch (_) {} dirtyAfterLastRebuild = true; }
                 if (delViasPost.length) { try { await eda.pcb_PrimitiveVia.delete(delViasPost); } catch (_) {} dirtyAfterLastRebuild = true; }
                 latestDrc = postDrc;
+                if (postNoConnCount === 0) break;
               }
             }
           }
@@ -1897,8 +2022,10 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           const stubLayer = gp.layer === 2 ? 2 : 1;
           let padDone = false;
 
-          // D1: Top 3 non-DRC-failed same-layer stubs/doglegs (0 extra vias if Top GND copper is reachable!)
-          const d1Cands = buildSameLayerCands(gp).filter((c) => !isDrcFailed(gp.id, c.key)).slice(0, 3);
+          // D1: Up to 3 untried same-layer stubs on 2L (only executes for final stubborn pads!)
+          const d1Cands = routeOptimization === 2
+            ? buildSameLayerCands(gp).filter((c) => !isDrcFailed(gp.id, c.key)).slice(0, 3)
+            : [];
           for (const c of d1Cands) {
             const segIds = [];
             try {
@@ -1997,6 +2124,17 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
             drcChecks: drcChecksInDropper,
             state: 'completed',
           });
+        }
+      }
+
+      // Last-resort guaranteed fallback on 4+L (FASTER drops direct GND vias to INNER_1 without 2L daisy-chain bloat!)
+      if (routeOptimization !== 2) {
+        await eda.pcb_Document.startCalculatingRatline();
+        await new Promise((r) => setTimeout(r, 120));
+        const rlAfterDrop = await eda.pcb_Document.getRatlines({ limit: 200 });
+        const remGndAfterDrop = (rlAfterDrop?.items || []).filter((x) => String(x.net || '').toUpperCase() === 'GND').length;
+        if (remGndAfterDrop > 0) {
+          await runStage3GndLinkPass();
         }
       }
     } catch (_) {}
@@ -2319,6 +2457,10 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
     silkscreenStats.errors.push(`silkscreen_stage: ${String(e)}`);
   }
   markTime('stage3_silkscreen');
+  if (watchMode) {
+    try { await eda.pcb_Document.zoomToBoardOutline(); } catch (_) {}
+    await watchBeat(1.2);
+  }
 }
 
 // 5.9 Remove ONLY temporary connector shell keepouts AFTER all routing & GND linking finished!
@@ -2329,7 +2471,7 @@ if (tempKeepoutIds.length) {
 
 // 6. Save PCB to disk and allow persistence to settle
 const saved = await eda.pcb_Document.save();
-await new Promise((r) => setTimeout(r, 800));
+await new Promise((r) => setTimeout(r, 250));
 markTime('save');
 stageTimingsMs.totalScriptMs = Date.now() - _tStartAll;
 

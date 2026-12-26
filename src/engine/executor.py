@@ -357,6 +357,8 @@ class LayoutEngineExecutor:
         router_preference: Literal["builtin", "freerouting", "none"] = "builtin",
         autoroute_timeout_sec: int = 120,
         headless: bool = True,
+        keep_open: bool = False,
+        watch_delay_ms: int = 350,
     ) -> EngineExecutionResult:
         t0 = time.perf_counter()
         warnings: list[str] = []
@@ -378,11 +380,13 @@ class LayoutEngineExecutor:
             context, legalized, v2_geom, self.profile
         )
 
-        # Build EDA writeback payload (mm -> mil)
+        # Build EDA writeback payload (mm -> mil), tagged with category for live watch choreography
+        cat_by_des = {c.designator: c.category_hint for c in context.components}
         placements_payload = [
             {
                 "primitiveId": p.primitive_id,
                 "designator": p.designator,
+                "category": cat_by_des.get(p.designator, "OTHER"),
                 "layerId": LAYER_NAME_TO_EDA_ID.get(p.layer, 1),
                 "xMil": mm_to_mil(p.x_mm),
                 "yMil": mm_to_mil(p.y_mm),
@@ -420,12 +424,19 @@ class LayoutEngineExecutor:
         out_dir = Path(output_project_dir).resolve()
         _, src_eprj3 = resolve_eprj3_entry(project_path)
 
+        live_session_id: str | None = None
+        live_eprj3_path: str | None = None
         with self.cli.open_eprj3(
             src_eprj3,
             write_back_dir=out_dir,
             headless=headless,
             force_stage_copy=True,
+            keep_open=bool(keep_open and not headless),
+            live_project_name=f"zhibu-live-{context.project.name}",
         ) as staged:
+            if keep_open and not headless:
+                live_session_id = staged.session.session_id
+                live_eprj3_path = str(staged.staged_eprj3_file.resolve()).replace("\\", "/")
             res = self.cli.invoke_file(
                 staged.session.session_id,
                 APPLY_ROUTE_SCRIPT,
@@ -447,6 +458,8 @@ class LayoutEngineExecutor:
                     "stitchingViaCandidates": [v.to_eda_mil() for v in v2_geom.stitching_via_candidates],
                     "localPowerPours": [lp.to_eda_mil() for lp in v2_geom.local_power_pours],
                     "silkscreenPlan": silk_plan.to_eda_mil(),
+                    "watchMode": not headless,
+                    "watchDelayMs": int(watch_delay_ms) if not headless else 0,
                     "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,
                 },
                 timeout_ms=max(240000, (autoroute_timeout_sec + 150) * 1000),
@@ -523,6 +536,12 @@ class LayoutEngineExecutor:
                 "plannedPinoutLabels": len(silk_plan.pinout_labels),
                 "plannedFallbackCount": silk_plan.fallback_count,
                 **(res.get("silkscreenStats") or {}),
+            },
+            "liveWatch": {
+                "enabled": not headless,
+                "keepOpen": bool(keep_open and not headless),
+                "liveSessionId": live_session_id,
+                "liveProjectEprj3": live_eprj3_path,
             },
             "powerCalcTable": [p.to_traceable_dict() for p in power_plans],
         }

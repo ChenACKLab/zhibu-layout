@@ -411,18 +411,19 @@ class LcedaCli:
         write_back_dir: str | Path | None = None,
         headless: bool = True,
         force_stage_copy: bool = True,
+        keep_open: bool = False,
+        live_project_name: str | None = None,
     ) -> Iterator[StagedSession]:
         """Open any `.eprj3` project safely even if it lives outside `APP_PROJECT_DIR`.
 
-        JLCEDA Pro restricts `.eprj3` mounting to `APP_PROJECT_DIR` roots. When `force_stage_copy`
-        is True (default, protecting source fixtures from mutation) or when the project is outside
-        allowed roots, the project folder is staged into `<APP_PROJECT_DIR>/_zhibu_stage_<id>/`,
-        opened in a fresh CLI session, optionally synced back to `write_back_dir` AFTER session
-        teardown, and finally cleaned up.
+        When `keep_open=True` (for live visible GUI demos), stages into a persistent project directory
+        under `<APP_PROJECT_DIR>/<live_project_name>/` so the visible JLCEDA Pro window stays alive
+        pointing to a valid on-disk project after the build finishes, while still syncing back to
+        `write_back_dir`.
         """
         src_dir, src_eprj3 = resolve_eprj3_entry(project_path)
         roots = discover_allowed_project_roots(edition=self.detection.edition)
-        need_stage = force_stage_copy or not is_under_any_root(src_eprj3, roots)
+        need_stage = force_stage_copy or keep_open or not is_under_any_root(src_eprj3, roots)
 
         stage_parent: Path | None = None
         if need_stage:
@@ -432,11 +433,21 @@ class LcedaCli:
                     code="NO_PROJECT_ROOT",
                 )
             stage_root = roots[0]
-            stage_parent = stage_root / f"_zhibu_stage_{uuid.uuid4().hex[:10]}"
-            staged_dir = stage_parent / src_dir.name
-            staged_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(src_dir, staged_dir)
-            target_eprj3 = staged_dir / src_eprj3.name
+            if keep_open:
+                safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", live_project_name or f"zhibu-live-{src_dir.name}")
+                staged_dir = stage_root / safe_name
+                if staged_dir.exists():
+                    shutil.rmtree(staged_dir, ignore_errors=True)
+                staged_dir.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src_dir, staged_dir)
+                target_eprj3 = staged_dir / src_eprj3.name
+                stage_parent = None  # Persistent live folder: do NOT delete on exit!
+            else:
+                stage_parent = stage_root / f"_zhibu_stage_{uuid.uuid4().hex[:10]}"
+                staged_dir = stage_parent / src_dir.name
+                staged_dir.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src_dir, staged_dir)
+                target_eprj3 = staged_dir / src_eprj3.name
         else:
             staged_dir = src_dir
             target_eprj3 = src_eprj3
@@ -449,21 +460,21 @@ class LcedaCli:
                 mounted = self.invoke_code(
                     cand.session_id,
                     """
-for (let i = 0; i < 20; i++) {
-  await eda.dmt_Project.waitForReady(undefined, 3000);
+for (let i = 0; i < 30; i++) {
+  await eda.dmt_Project.waitForReady(undefined, 2000);
   const p = await eda.dmt_Project.getCurrentProjectInfo();
   if (p && p.uuid) return true;
-  await new Promise((r) => setTimeout(r, 150));
+  await new Promise((r) => setTimeout(r, 60));
 }
 return false;
 """,
-                    timeout_ms=25000,
+                    timeout_ms=20000,
                 )
                 if mounted:
                     session_info = cand
                     break
                 last_mount_err = EdaCliError(
-                    f"Project did not mount in headless session (attempt {attempt}/3): {target_eprj3}",
+                    f"Project did not mount in session (attempt {attempt}/3): {target_eprj3}",
                     code="PROJECT_NOT_MOUNTED",
                 )
             except Exception as exc:
@@ -472,7 +483,7 @@ return false;
                 self.close_session(cand.session_id, destroy=True)
             except EdaCliError:
                 pass
-            time.sleep(1.2)
+            time.sleep(0.8)
 
         if session_info is None:
             if stage_parent is not None:
@@ -487,11 +498,14 @@ return false;
                 was_staged=need_stage,
             )
         finally:
-            try:
-                self.close_session(session_info.session_id, destroy=True)
-            except EdaCliError:
-                pass
-            time.sleep(0.35)
+            if not keep_open:
+                try:
+                    self.close_session(session_info.session_id, destroy=True)
+                except EdaCliError:
+                    pass
+                time.sleep(0.15)
+            else:
+                time.sleep(0.25)
             if write_back_dir is not None:
                 dest = Path(write_back_dir).resolve()
                 if dest.exists():
