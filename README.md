@@ -70,7 +70,7 @@ zhibu-layout/
 ├── rules/                          # L1 通用硬件布局规范库
 ├── knowledge_base/                 # L2 本地 Datasheet (MD/PDF) 片段与开源参考案例索引
 ├── src/
-│   ├── cli.py                      # 原子子命令 CLI（doctor / profile / prepare / validate-plan / build）
+│   ├── cli.py                      # 原子子命令 CLI（doctor / profile / prepare / validate-plan / build / cloud / export）
 │   ├── paths.py                    # 跨工作目录（CWD 无关）资产路径解析器
 │   ├── benchmark_csv.py            # 跨客户端横评 CSV 追加与旧表头无损升级
 │   ├── schemas/                    # Pydantic v2 核心数据契约
@@ -80,9 +80,9 @@ zhibu-layout/
 │   ├── llm/                        # 5 家大模型统一适配器
 │   ├── planner/                    # 模块 3：LLM 主程规划器与全量 V2 语义护栏
 │   ├── engine/                     # 模块 4：确定性 Legalizer、IPC 载流计算、写回、分层锁线路由、批量铺铜与丝印合法化
-│   └── evaluator/                  # 模块 5：独立重开会话 100% 物理几何审计与《电气载流与 DFM 工程计算书》
+│   └── evaluator/                  # 模块 5：独立重开会话 100% 物理几何审计、《电气载流与 DFM 工程计算书》与自包含 eval_report.html
 └── tests/
-    ├── unit/                       # 单元测试（72 项全绿）
+    ├── unit/                       # 单元测试（99 项全绿）
     └── fixtures/                   # 6 个可运行真实工程（case_1~4 基准 + 2 个立创开源广场真实原理图 case_5/case_6）
 ```
 
@@ -133,23 +133,24 @@ zhibu-layout doctor
 zhibu-layout profile --show
 zhibu-layout profile --init ./engineering_profile.yaml
 
-# 运行全量单元测试（72 项）
+# 运行全量单元测试（99 项）
 pytest -v
+
+# 嘉立创全在线（ONLINE）云端直连：列出云端工程 / 只读识别当前打开窗口
+zhibu-layout cloud list
+zhibu-layout cloud active
 ```
 
-### 5. 原子 CLI 复现命令（客户端原生 Workflow 推荐）
+### 5. 原子 CLI 复现命令（支持全在线云端 `cloud:<uuid>` / `active` / `.epro2` 与本地 `.eprj3`）
 ```powershell
-# 1. 解析 .eprj3 + 三级漏斗知识检索 -> 生成紧凑 prepare_summary.md（含 L3_FALLBACK 提醒）
-zhibu-layout prepare --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --out-dir runs/demo_case1
+# 1. 解析工程（自动提取 Layer-48 真实非对称封装外壳）+ 三级漏斗知识检索 -> 生成紧凑 prepare_summary.md
+zhibu-layout prepare --project "cloud:<uuid>" --out-dir runs/demo_cloud
 
 # 2. <0.2s 离线强 Schema 与语义护栏校验（拦截任何 x_mm/y_mm 坐标与虚构位号）
-zhibu-layout validate-plan --context runs/demo_case1/board_context.json --constraints runs/demo_case1/layout_constraints.json --plan examples/gemini_plans/case1_gemini_plan.json
+zhibu-layout validate-plan --context runs/demo_cloud/board_context.json --constraints runs/demo_cloud/layout_constraints.json --plan examples/gemini_plans/case6_oshw_tb6612_plan.json
 
-# 3. 确定性施工 + 独立新会话重开原生 DRC/飞线/preview.png 复验 + 追加跨客户端横评 CSV
-zhibu-layout build --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --context runs/demo_case1/board_context.json --constraints runs/demo_case1/layout_constraints.json --plan examples/gemini_plans/case1_gemini_plan.json --client antigravity --provider google --model gemini-agent --out-dir runs/demo_case1/iter_1
-
-# 4. 实时可视化实况画板 + 自动在嘉立创工程目录保存独立审查工程（--save-to-eda 默认开启，可用 --eda-project-name 自定义名称，不干扰现有用户窗口）
-zhibu-layout build --project tests/fixtures/case_5_oshw_mp1584_buck/case_5_oshw_mp1584_buck.eprj3 --context runs/v2_m2c_oshw/case5/board_context.json --constraints runs/v2_m2c_oshw/case5/layout_constraints.json --plan examples/gemini_plans/case5_oshw_mp1584_plan.json --out-dir runs/demo_live --eda-project-name zhibu-case5-oshw-mp1584-buck --visible --keep-open --watch-delay-ms 450 --fail-on-eval-fail
+# 3. 全在线云端单会话克隆新建工程 + 多候选确定性寻优布局布线 + 独立新会话云端 DRC 复检 + 生成 eval_report.html + 自动重开可见审查窗口
+zhibu-layout build --project "cloud:<uuid>" --context runs/demo_cloud/board_context.json --constraints runs/demo_cloud/layout_constraints.json --plan examples/gemini_plans/case6_oshw_tb6612_plan.json --client antigravity --provider google --model gemini-v2m4 --out-dir runs/demo_cloud/iter_1 --eda-project-name "智布-Case6-V2M4精修版" --visible --keep-open --watch-delay-ms 250 --fail-on-eval-fail
 ```
 
 ### 6. 兼容旧版单命令闭环与云端 API 模式（适合无头 / CI）

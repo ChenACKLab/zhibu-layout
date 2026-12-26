@@ -27,6 +27,7 @@ class VerificationSession(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     eprj3_path: str
+    cloud_project_uuid: str | None = None
     reopened_in_fresh_session: Literal[True] = True
     session_id: str
     verified_at: datetime

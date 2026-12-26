@@ -90,18 +90,30 @@ try {
   const cg = await eda.pcb_Document.beginCommandGroup('zonepilot-v2-apply');
   groupId = cg && cg.groupId ? cg.groupId : null;
   try {
-    // Unlock any locked lines/vias from prior runs before clearing
+    // Fast batched unlock of any locked lines/vias from prior runs before clearing
     const prevLines = (await eda.pcb_PrimitiveLine.getAll()) || [];
-    for (const ln of prevLines) {
-      if (ln.getState_PrimitiveLock && ln.getState_PrimitiveLock()) {
-        try { await eda.pcb_PrimitiveLine.modify(ln.getState_PrimitiveId(), { primitiveLock: false }); } catch (_) {}
-      }
+    const lockedLineIds = prevLines
+      .filter((ln) => ln.getState_PrimitiveLock && ln.getState_PrimitiveLock())
+      .map((ln) => ln.getState_PrimitiveId())
+      .filter(Boolean);
+    for (let i = 0; i < lockedLineIds.length; i += 30) {
+      await Promise.all(
+        lockedLineIds.slice(i, i + 30).map((id) =>
+          eda.pcb_PrimitiveLine.modify(id, { primitiveLock: false }).catch(() => {})
+        )
+      );
     }
     const prevVias = (await eda.pcb_PrimitiveVia.getAll()) || [];
-    for (const v of prevVias) {
-      if (v.getState_PrimitiveLock && v.getState_PrimitiveLock()) {
-        try { await eda.pcb_PrimitiveVia.modify(v.getState_PrimitiveId(), { primitiveLock: false }); } catch (_) {}
-      }
+    const lockedViaIds = prevVias
+      .filter((v) => v.getState_PrimitiveLock && v.getState_PrimitiveLock())
+      .map((v) => v.getState_PrimitiveId())
+      .filter(Boolean);
+    for (let i = 0; i < lockedViaIds.length; i += 30) {
+      await Promise.all(
+        lockedViaIds.slice(i, i + 30).map((id) =>
+          eda.pcb_PrimitiveVia.modify(id, { primitiveLock: false }).catch(() => {})
+        )
+      );
     }
     await eda.pcb_Document.clearRouting('all');
     // Explicitly remove any residual SUTURE / standalone vias not cleared by clearRouting
@@ -1190,21 +1202,37 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
 
         const prevLineIds = new Set();
         const allLinesLk = (await eda.pcb_PrimitiveLine.getAll()) || [];
+        const lineIdsToLock = [];
         for (const ln of allLinesLk) {
           const lid = ln.getState_PrimitiveId ? ln.getState_PrimitiveId() : '';
           if (lid) {
             prevLineIds.add(lid);
-            try { await eda.pcb_PrimitiveLine.modify(lid, { primitiveLock: true }); } catch (_) {}
+            if (!(ln.getState_PrimitiveLock && ln.getState_PrimitiveLock())) lineIdsToLock.push(lid);
           }
+        }
+        for (let i = 0; i < lineIdsToLock.length; i += 30) {
+          await Promise.all(
+            lineIdsToLock.slice(i, i + 30).map((lid) =>
+              eda.pcb_PrimitiveLine.modify(lid, { primitiveLock: true }).catch(() => {})
+            )
+          );
         }
         const prevViaIds = new Set();
         const allViasLk = (await eda.pcb_PrimitiveVia.getAll()) || [];
+        const viaIdsToLock = [];
         for (const v of allViasLk) {
           const vid = v.getState_PrimitiveId ? v.getState_PrimitiveId() : '';
           if (vid) {
             prevViaIds.add(vid);
-            try { await eda.pcb_PrimitiveVia.modify(vid, { primitiveLock: true }); } catch (_) {}
+            if (!(v.getState_PrimitiveLock && v.getState_PrimitiveLock())) viaIdsToLock.push(vid);
           }
+        }
+        for (let i = 0; i < viaIdsToLock.length; i += 30) {
+          await Promise.all(
+            viaIdsToLock.slice(i, i + 30).map((vid) =>
+              eda.pcb_PrimitiveVia.modify(vid, { primitiveLock: true }).catch(() => {})
+            )
+          );
         }
 
         const allNonGndNets = (stagedPlan && stagedPlan.allNonGndNets) ? stagedPlan.allNonGndNets : [];
@@ -1490,30 +1518,32 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
         const buildViaCands = (gp) => {
           const stubLayer = gp.layer === 2 ? 2 : 1;
           const vRad = minViaDiaMil * 0.5;
+          const finePad = isFinePitchPad(gp);
+          const stubHalfW = (finePad ? minTraceMil : 7) * 0.5;
           const cands = [];
           for (const deg of priorityAnglesDeg) {
             const ang = (deg * Math.PI) / 180.0;
-            for (const radMil of [76, 92, 60, 46, 36]) {
+            for (const radMil of [46, 36, 28, 22, 60, 76, 92]) {
               const vx = gp.xMil + radMil * Math.cos(ang);
               const vy = gp.yMil + radMil * Math.sin(ang);
               let ok = true;
               for (const pc of padCache) {
                 if (pc.id === gp.id) continue;
-                if (Math.hypot(vx - pc.x, vy - pc.y) < vRad + 10.5) { ok = false; break; }
+                if (Math.hypot(vx - pc.x, vy - pc.y) < vRad + (pc.net === 'GND' ? 6.5 : 10.0)) { ok = false; break; }
                 if ((pc.layer === stubLayer || pc.layer === 12) && pc.net !== 'GND') {
-                  if (ptToSegDist(pc.x, pc.y, gp.xMil, gp.yMil, vx, vy) < 12.0) { ok = false; break; }
+                  if (ptToSegDist(pc.x, pc.y, gp.xMil, gp.yMil, vx, vy) < (finePad ? 10.0 : 11.5)) { ok = false; break; }
                 }
               }
               if (!ok) continue;
               for (const seg of escSegs) {
-                if (ptToSegDist(vx, vy, seg.x1, seg.y1, seg.x2, seg.y2) < vRad + seg.w * 0.5 + (seg.net === 'GND' ? 2.5 : 5.5)) {
+                if (ptToSegDist(vx, vy, seg.x1, seg.y1, seg.x2, seg.y2) < vRad + seg.w * 0.5 + (seg.net === 'GND' ? 2.5 : 4.8)) {
                   ok = false; break;
                 }
                 if (seg.layer === stubLayer && seg.net !== 'GND') {
                   for (const t of [0.25, 0.5, 0.75]) {
                     const sx = gp.xMil + t * (vx - gp.xMil);
                     const sy = gp.yMil + t * (vy - gp.yMil);
-                    if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < 3.5 + seg.w * 0.5 + 5.0) {
+                    if (ptToSegDist(sx, sy, seg.x1, seg.y1, seg.x2, seg.y2) < stubHalfW + seg.w * 0.5 + 4.5) {
                       ok = false; break;
                     }
                   }
@@ -2507,9 +2537,14 @@ if (tempKeepoutIds.length) {
   try { await eda.pcb_PrimitiveRegion.delete(tempKeepoutIds); } catch (_) {}
 }
 
-// 6. Save PCB to disk and allow persistence to settle
+// 6. Save PCB (disk or JLCEDA Cloud) and allow persistence to settle
 const saved = await eda.pcb_Document.save();
-await new Promise((r) => setTimeout(r, 250));
+const isOnline = Boolean(
+  eda.sys_Environment &&
+  typeof eda.sys_Environment.isOnlineMode === 'function' &&
+  eda.sys_Environment.isOnlineMode()
+);
+await new Promise((r) => setTimeout(r, isOnline ? 1200 : 250));
 markTime('save');
 stageTimingsMs.totalScriptMs = Date.now() - _tStartAll;
 

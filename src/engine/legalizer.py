@@ -61,6 +61,9 @@ class LegalizerDiagnostics:
     keepout_violation_count: int = 0
     decoupling_distances_mm: dict[str, float] = field(default_factory=dict)
     edge_lock_checks: dict[str, bool] = field(default_factory=dict)
+    selected_candidate_index: int | None = None
+    selected_hpwl_mm: float | None = None
+    selected_crossings: int | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -101,6 +104,21 @@ def _compute_local_footprint(comp: ComponentInfo) -> ComponentLocalFootprint:
         pin_local[p.pad_number] = (lx, ly)
         xs.append(lx)
         ys.append(ly)
+
+    if comp.body_bounds_local_mm is not None:
+        bminx, bminy, bmaxx, bmaxy = comp.body_bounds_local_mm
+        if xs and ys:
+            bminx = min(bminx, min(xs) - 0.3)
+            bminy = min(bminy, min(ys) - 0.3)
+            bmaxx = max(bmaxx, max(xs) + 0.3)
+            bmaxy = max(bmaxy, max(ys) + 0.3)
+        return ComponentLocalFootprint(
+            min_x=round(bminx, 4),
+            min_y=round(bminy, 4),
+            max_x=round(bmaxx, 4),
+            max_y=round(bmaxy, 4),
+            pin_local_coords=pin_local,
+        )
 
     hw = comp.body_size_mm.width / 2.0
     hh = comp.body_size_mm.height / 2.0
@@ -187,7 +205,143 @@ class DeterministicLegalizer:
             return round(v, 4)
         return round(round(v / g) * g, 4)
 
+    def _score_full_layout(
+        self,
+        layout: LegalizedLayout,
+        context: BoardContext,
+        plan: LayoutPlan,
+    ) -> tuple[int, int, float, float, int]:
+        """Deterministic physical quality score: hard legality first, then weighted HPWL + crossings + decoupling."""
+        d = layout.diagnostics
+        hard_violations = (
+            d.overlap_count + d.out_of_board_count + d.hole_violation_count + d.keepout_violation_count
+        )
+        failed_edges = sum(1 for ok in d.edge_lock_checks.values() if not ok)
+
+        net_type_map = {n.name: n.net_type for n in context.nets}
+        comp_map = {c.designator: c for c in context.components if c.category_hint != "MOUNTING"}
+        power_plan_nets = {p.net_name for p in plan.power_delivery_plan}
+
+        net_pts: dict[str, list[tuple[float, float]]] = {}
+        for des, pl in layout.placements.items():
+            comp = comp_map.get(des)
+            if not comp:
+                continue
+            for pin in comp.pins:
+                if not pin.net:
+                    continue
+                if net_type_map.get(pin.net) == "GROUND" or pin.net.upper() == "GND":
+                    continue
+                pt = pl.pin_world_coords.get(pin.pad_number, (pl.x_mm, pl.y_mm))
+                net_pts.setdefault(pin.net, []).append(pt)
+
+        weighted_hpwl = 0.0
+        raw_hpwl = 0.0
+        star_segments: list[tuple[str, float, float, float, float]] = []
+        for nname, pts in net_pts.items():
+            if len(pts) < 2:
+                continue
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            hpwl = (max(xs) - min(xs)) + (max(ys) - min(ys))
+            raw_hpwl += hpwl
+            ntype = net_type_map.get(nname, "SIGNAL")
+            w = {"DIFF": 4.0, "CLOCK": 3.5, "ANALOG": 2.5, "POWER": 2.0, "SIGNAL": 1.2}.get(ntype, 1.0)
+            if nname in power_plan_nets:
+                w = max(w, 2.4)
+            weighted_hpwl += w * hpwl
+            # Build simple MST-like nearest chain segments for crossing count
+            if len(pts) <= 6:
+                x0, y0 = pts[0]
+                for x1, y1 in pts[1:]:
+                    if abs(x1 - x0) + abs(y1 - y0) > 1.5:
+                        star_segments.append((nname, x0, y0, x1, y1))
+
+        def _ccw(ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> float:
+            return (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+
+        crossings = 0
+        n_seg = min(len(star_segments), 80)
+        for i in range(n_seg):
+            n1, ax, ay, bx_, by_ = star_segments[i]
+            for j in range(i + 1, n_seg):
+                n2, cx, cy, dx, dy = star_segments[j]
+                if n1 == n2:
+                    continue
+                if max(ax, bx_) < min(cx, dx) or max(cx, dx) < min(ax, bx_):
+                    continue
+                if max(ay, by_) < min(cy, dy) or max(cy, dy) < min(ay, by_):
+                    continue
+                d1 = _ccw(ax, ay, bx_, by_, cx, cy)
+                d2 = _ccw(ax, ay, bx_, by_, dx, dy)
+                d3 = _ccw(cx, cy, dx, dy, ax, ay)
+                d4 = _ccw(cx, cy, dx, dy, bx_, by_)
+                if (d1 * d2 < -1e-6) and (d3 * d4 < -1e-6):
+                    crossings += 1
+
+        # Decoupling excess penalty
+        dec_excess = 0.0
+        dp_limit = {f"{dp.target_ic_designator}:{dp.capacitor_designator}": dp.max_distance_mm for dp in plan.decoupling_pairings}
+        for key, dist in d.decoupling_distances_mm.items():
+            lim = dp_limit.get(key, 4.5)
+            if dist > lim:
+                dec_excess += dist - lim
+
+        score = round(weighted_hpwl + 2.5 * crossings + 12.0 * dec_excess, 3)
+        return (hard_violations, failed_edges, score, round(raw_hpwl, 3), crossings)
+
     def legalize(self, context: BoardContext, plan: LayoutPlan) -> LegalizedLayout:
+        """Multi-start deterministic placement optimizer: evaluates clean deterministic seeds & core-IC
+        orientations, picking the zero-overlap layout with shortest weighted HPWL & fewest crossings."""
+        non_mount = [c for c in context.components if c.category_hint != "MOUNTING"]
+        candidates_cfg: list[tuple[float | None, float, str]] = [
+            (None, 0.72, "area"),
+        ]
+        if len(non_mount) >= 3:
+            candidates_cfg.extend(
+                [
+                    (None, 0.45, "connectivity"),
+                    (0.0, 0.60, "connectivity"),
+                    (90.0, 0.60, "connectivity"),
+                    (180.0, 0.60, "connectivity"),
+                    (270.0, 0.60, "connectivity"),
+                ]
+            )
+
+        best_layout: LegalizedLayout | None = None
+        best_rank: tuple[int, int, float] | None = None
+        best_meta: tuple[int, float, int] = (0, 0.0, 0)
+
+        for idx, (core_rot, z_blend, rem_ord) in enumerate(candidates_cfg):
+            cand = self._legalize_single(
+                context,
+                plan,
+                primary_ic_rot_override=core_rot,
+                zone_blend=z_blend,
+                remaining_order=rem_ord,
+            )
+            hv, fe, score, raw_hpwl, crossings = self._score_full_layout(cand, context, plan)
+            rank = (hv, fe, score)
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_layout = cand
+                best_meta = (idx, raw_hpwl, crossings)
+
+        assert best_layout is not None
+        best_layout.diagnostics.selected_candidate_index = best_meta[0]
+        best_layout.diagnostics.selected_hpwl_mm = best_meta[1]
+        best_layout.diagnostics.selected_crossings = best_meta[2]
+        return best_layout
+
+    def _legalize_single(
+        self,
+        context: BoardContext,
+        plan: LayoutPlan,
+        *,
+        primary_ic_rot_override: float | None = None,
+        zone_blend: float = 0.72,
+        remaining_order: str = "area",
+    ) -> LegalizedLayout:
         board_poly = Polygon(context.board.outline_polygon_mm)
         if not board_poly.is_valid:
             board_poly = board_poly.buffer(0)
@@ -201,13 +355,16 @@ class DeterministicLegalizer:
         if safe_poly_edge.is_empty:
             safe_poly_edge = board_poly
 
-        # Global obstacles: screw-head mechanical keepouts + all-layer keepouts
+        # Global obstacles: screw-head mechanical keepouts + all-layer keepouts (with float AABB pre-filter)
         hole_obstacles: list[Polygon] = [
             Point(h.x_mm, h.y_mm).buffer(
                 max(h.keepout_radius_mm, h.drill_diameter_mm * 0.5 * self.screw_head_scale)
                 + self.hole_extra_margin_mm
             )
             for h in context.board.mounting_holes
+        ]
+        hole_obstacles_aabb: list[tuple[float, float, float, float, Polygon]] = [
+            (*hob.bounds, hob) for hob in hole_obstacles
         ]
         keepout_by_side: dict[BoardSide, list[Polygon]] = {"TOP": [], "BOTTOM": []}
         for kr in context.board.keepout_regions:
@@ -264,10 +421,44 @@ class DeterministicLegalizer:
                 return [s, ("BOTTOM" if s == "TOP" else "TOP")] if allow_double_side else [s]
             return [primary_side, secondary_side] if allow_double_side else [primary_side]
 
-        # Track placed footprints separately per side; THT occupies BOTH sides!
+        # Track placed footprints separately per side with float AABB bounds; THT occupies BOTH sides!
         placed: dict[str, PlacedComponent] = {}
-        occupied_buffered: dict[BoardSide, list[tuple[str, Polygon]]] = {"TOP": [], "BOTTOM": []}
+        occupied_buffered: dict[BoardSide, list[tuple[str, float, float, float, float, Polygon]]] = {
+            "TOP": [],
+            "BOTTOM": [],
+        }
+        placed_pins_by_net: dict[str, list[tuple[str, float, float]]] = {}
         diagnostics = LegalizerDiagnostics()
+
+        safe_edge_bounds = safe_poly_edge.bounds
+        safe_norm_bounds = safe_poly_normal.bounds
+        # Fast exact-rectangle flag: when board outline is a rectangle (99% of PCBs), float bounds == exact covers()!
+        safe_edge_is_rect = abs(safe_poly_edge.area - ((safe_edge_bounds[2] - safe_edge_bounds[0]) * (safe_edge_bounds[3] - safe_edge_bounds[1]))) < 1e-2
+        safe_norm_is_rect = abs(safe_poly_normal.area - ((safe_norm_bounds[2] - safe_norm_bounds[0]) * (safe_norm_bounds[3] - safe_norm_bounds[1]))) < 1e-2
+
+        # Precompute rotated local (min_x, min_y, max_x, max_y) for 0/90/180/270 so inner loop allocates ZERO Polygons!
+        rot_bounds_cache: dict[tuple[str, int], tuple[float, float, float, float]] = {}
+        for d_key, lfp in local_fps.items():
+            for r_int in (0, 90, 180, 270):
+                if r_int == 0:
+                    rb = (lfp.min_x, lfp.min_y, lfp.max_x, lfp.max_y)
+                elif r_int == 90:
+                    rb = (-lfp.max_y, lfp.min_x, -lfp.min_y, lfp.max_x)
+                elif r_int == 180:
+                    rb = (-lfp.max_x, -lfp.max_y, -lfp.min_x, -lfp.min_y)
+                else:  # 270
+                    rb = (lfp.min_y, -lfp.max_x, lfp.max_y, -lfp.min_x)
+                rot_bounds_cache[(d_key, r_int)] = rb
+
+        # Exact-circle hole list for zero-Polygon circle-vs-AABB intersection!
+        hole_circles: list[tuple[float, float, float]] = [
+            (
+                h.x_mm,
+                h.y_mm,
+                max(h.keepout_radius_mm, h.drill_diameter_mm * 0.5 * self.screw_head_scale) + self.hole_extra_margin_mm,
+            )
+            for h in context.board.mounting_holes
+        ]
 
         def is_feasible(
             des: str,
@@ -278,28 +469,72 @@ class DeterministicLegalizer:
             *,
             allow_flush_edge: bool = False,
             gap_override: float | None = None,
-        ) -> tuple[bool, Polygon]:
-            poly = _transformed_body_poly(local_fps[des], x_mm, y_mm, rot_deg)
-            container = safe_poly_edge if allow_flush_edge else safe_poly_normal
-            if not container.covers(poly):
-                return False, poly
-            for hob in hole_obstacles:
-                if poly.intersects(hob):
-                    return False, poly
+            need_poly: bool = False,
+        ) -> tuple[bool, Polygon | None]:
+            rot_i = int(round(rot_deg)) % 360
+            rb = rot_bounds_cache.get((des, rot_i))
+            if rb is not None:
+                pminx = x_mm + rb[0]
+                pminy = y_mm + rb[1]
+                pmaxx = x_mm + rb[2]
+                pmaxy = y_mm + rb[3]
+                poly: Polygon | None = None
+            else:
+                poly = _transformed_body_poly(local_fps[des], x_mm, y_mm, rot_deg)
+                pminx, pminy, pmaxx, pmaxy = poly.bounds
+
+            cminx, cminy, cmaxx, cmaxy = safe_edge_bounds if allow_flush_edge else safe_norm_bounds
+            if pminx < cminx - 1e-6 or pmaxx > cmaxx + 1e-6 or pminy < cminy - 1e-6 or pmaxy > cmaxy + 1e-6:
+                return False, None
+            is_rect_container = safe_edge_is_rect if allow_flush_edge else safe_norm_is_rect
+            if not is_rect_container or rb is None:
+                if poly is None:
+                    poly = box(pminx, pminy, pmaxx, pmaxy)
+                container = safe_poly_edge if allow_flush_edge else safe_poly_normal
+                if not container.covers(poly):
+                    return False, None
+
+            # Exact AABB-vs-circle mounting hole keepout check (0 allocations!)
+            for hx, hy, hr in hole_circles:
+                clx = pminx if hx < pminx else (pmaxx if hx > pmaxx else hx)
+                cly = pminy if hy < pminy else (pmaxy if hy > pmaxy else hy)
+                dx = hx - clx
+                dy = hy - cly
+                if dx * dx + dy * dy <= hr * hr:
+                    return False, None
+
             check_sides: list[BoardSide] = ["TOP", "BOTTOM"] if _is_through_hole_component(comp_map[des]) else [side]
             gap = self.courtyard_gap_mm if gap_override is None else gap_override
-            poly_buf = poly.buffer(gap * 0.5)
+            half_gap = gap * 0.5
+            bminx, bminy, bmaxx, bmaxy = pminx - half_gap, pminy - half_gap, pmaxx + half_gap, pmaxy + half_gap
             for s in check_sides:
-                for ko in keepout_by_side[s]:
-                    if poly.intersects(ko):
-                        return False, poly
-                for other_des, other_buf in occupied_buffered[s]:
-                    if other_des != des and poly_buf.intersects(other_buf):
-                        return False, poly
+                if keepout_by_side[s]:
+                    if poly is None:
+                        poly = box(pminx, pminy, pmaxx, pmaxy)
+                    for ko in keepout_by_side[s]:
+                        if poly.intersects(ko):
+                            return False, None
+                for other_des, ominx, ominy, omaxx, omaxy, _other_buf in occupied_buffered[s]:
+                    if other_des == des:
+                        continue
+                    # For axis-aligned 90°-rotated footprints, AABB overlap with buffered bounds IS exact!
+                    if bmaxx > ominx and bminx < omaxx and bmaxy > ominy and bminy < omaxy:
+                        return False, None
+            if need_poly and poly is None:
+                poly = box(pminx, pminy, pmaxx, pmaxy)
             return True, poly
 
-        def commit_placement(des: str, x_mm: float, y_mm: float, rot_deg: float, side: BoardSide, poly: Polygon) -> None:
+        def commit_placement(
+            des: str,
+            x_mm: float,
+            y_mm: float,
+            rot_deg: float,
+            side: BoardSide,
+            poly: Polygon | None = None,
+        ) -> None:
             c = comp_map[des]
+            if poly is None:
+                poly = _transformed_body_poly(local_fps[des], x_mm, y_mm, rot_deg)
             pins_w = _transformed_pins(local_fps[des], x_mm, y_mm, rot_deg)
             placed[des] = PlacedComponent(
                 primitive_id=c.primitive_id,
@@ -313,35 +548,36 @@ class DeterministicLegalizer:
                 pin_world_coords=pins_w,
             )
             buf = poly.buffer(self.courtyard_gap_mm * 0.5)
+            entry = (des, *buf.bounds, buf)
             if _is_through_hole_component(c):
-                occupied_buffered["TOP"].append((des, buf))
-                occupied_buffered["BOTTOM"].append((des, buf))
+                occupied_buffered["TOP"].append(entry)
+                occupied_buffered["BOTTOM"].append(entry)
             else:
-                occupied_buffered[side].append((des, buf))
+                occupied_buffered[side].append(entry)
+            for pin in c.pins:
+                if pin.net:
+                    px, py = pins_w.get(pin.pad_number, (x_mm, y_mm))
+                    placed_pins_by_net.setdefault(pin.net, []).append((des, px, py))
 
         def score_hpwl(des: str, x_mm: float, y_mm: float, rot_deg: float) -> float:
-            """Weighted Manhattan wirelength to already-placed net neighbors."""
+            """O(1)-indexed weighted Manhattan wirelength to already-placed net neighbors."""
             c = comp_map[des]
             cand_pins = _transformed_pins(local_fps[des], x_mm, y_mm, rot_deg)
             total = 0.0
             for pin in c.pins:
                 if not pin.net:
                     continue
+                nbrs = placed_pins_by_net.get(pin.net)
+                if not nbrs:
+                    continue
                 ntype = net_type_map.get(pin.net, "SIGNAL")
                 weight = {"DIFF": 4.0, "CLOCK": 3.5, "POWER": 1.6, "ANALOG": 2.5, "SIGNAL": 1.5, "GROUND": 0.15}.get(
                     ntype, 1.0
                 )
                 px, py = cand_pins.get(pin.pad_number, (x_mm, y_mm))
-                for other_des, other_placed in placed.items():
-                    if other_des == des:
-                        continue
-                    other_comp = comp_map[other_des]
-                    for opin in other_comp.pins:
-                        if opin.net == pin.net:
-                            ox, oy = other_placed.pin_world_coords.get(
-                                opin.pad_number, (other_placed.x_mm, other_placed.y_mm)
-                            )
-                            total += weight * (abs(px - ox) + abs(py - oy))
+                for other_des, ox, oy in nbrs:
+                    if other_des != des:
+                        total += weight * (abs(px - ox) + abs(py - oy))
             return total
 
         def spiral_place(
@@ -515,7 +751,19 @@ class DeterministicLegalizer:
                                 else 0.0
                             )
                             orient_penalty = (25.0 if is_elongated else 3.0) if rot not in parallel_rots else 0.0
-                            cost = abs(shift) * 1.5 + inward_dist * 0.4 + orient_penalty
+                            # For asymmetric housings / slide-switch levers / bent shrouds, strongly align the
+                            # protruding body face OUTWARD toward the locked board edge (e.g. SW2 lever -> EAST, XH2.54 -> NORTH)
+                            body_cx = (fp.min_x + fp.max_x) * 0.5
+                            body_cy = (fp.min_y + fp.max_y) * 0.5
+                            asym_bonus = 0.0
+                            if math.hypot(body_cx, body_cy) >= 1.2:
+                                rbx, rby = _rotate_pt(body_cx, body_cy, rot)
+                                edge_normal = {"WEST": (-1.0, 0.0), "EAST": (1.0, 0.0), "SOUTH": (0.0, -1.0), "NORTH": (0.0, 1.0)}[edge]
+                                outward_dot = rbx * edge_normal[0] + rby * edge_normal[1]
+                                asym_bonus = -outward_dot * 4.5
+                                if outward_dot > 1.0 and not is_elongated:
+                                    orient_penalty = 0.0
+                            cost = abs(shift) * 1.5 + inward_dist * 0.4 + orient_penalty + asym_bonus
                             if best_edge_pose is None or cost < best_edge_pose[0]:
                                 best_edge_pose = (cost, ax, ay, rot, poly)
                             if abs(shift) < 1e-6:
@@ -540,7 +788,7 @@ class DeterministicLegalizer:
         # Place largest / highest-pin-count ICs first
         core_ics.sort(key=lambda c: (-len(c.pins), -(c.body_size_mm.width * c.body_size_mm.height), c.designator))
 
-        for ic in core_ics:
+        for ic_idx, ic in enumerate(core_ics):
             des = ic.designator
             region = comp_zone_region.get(des, "CENTER")
             nx, ny = REGION_ANCHORS_NORM.get(region, (0.5, 0.5))
@@ -559,10 +807,13 @@ class DeterministicLegalizer:
                 wsum = sum(w for _, _, w in nbr_pts)
                 mx = sum(x * w for x, _, w in nbr_pts) / wsum
                 my = sum(y * w for _, y, w in nbr_pts) / wsum
-                tx = tx * 0.72 + mx * 0.28
-                ty = ty * 0.72 + my * 0.28
+                tx = tx * zone_blend + mx * (1.0 - zone_blend)
+                ty = ty * zone_blend + my * (1.0 - zone_blend)
 
-            ok = spiral_place(des, tx, ty, preferred_sides_for(des), step_mm=0.75)
+            ic_rots = [primary_ic_rot_override] if (ic_idx == 0 and primary_ic_rot_override is not None) else None
+            ok = spiral_place(des, tx, ty, preferred_sides_for(des), rotations=ic_rots, step_mm=0.75)
+            if not ok and ic_rots is not None:
+                ok = spiral_place(des, tx, ty, preferred_sides_for(des), step_mm=0.75)
             if not ok:
                 diagnostics.warnings.append(f"Failed to legalize core IC {des}.")
 
@@ -741,8 +992,27 @@ class DeterministicLegalizer:
 
         # ---------------- STAGE 4: Remaining passives, LEDs, keys & misc ----------------
         remaining = [d for d in sorted(comp_map) if d not in placed]
-        # Place larger remaining parts first
-        remaining.sort(key=lambda d: (-(comp_map[d].body_size_mm.width * comp_map[d].body_size_mm.height), d))
+        if remaining_order == "connectivity":
+            placed_nets_set = {
+                p.net
+                for od in placed
+                for p in comp_map[od].pins
+                if p.net and net_type_map.get(p.net) != "GROUND"
+            }
+            remaining.sort(
+                key=lambda d: (
+                    -sum(
+                        1
+                        for p in comp_map[d].pins
+                        if p.net and p.net in placed_nets_set
+                    ),
+                    -(comp_map[d].body_size_mm.width * comp_map[d].body_size_mm.height),
+                    d,
+                )
+            )
+        else:
+            # Place larger remaining parts first
+            remaining.sort(key=lambda d: (-(comp_map[d].body_size_mm.width * comp_map[d].body_size_mm.height), d))
 
         for des in remaining:
             c = comp_map[des]

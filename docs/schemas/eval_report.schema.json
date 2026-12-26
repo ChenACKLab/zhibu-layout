@@ -646,6 +646,18 @@
           "title": "Eprj3 Path",
           "type": "string"
         },
+        "cloud_project_uuid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Project Uuid"
+        },
         "reopened_in_fresh_session": {
           "const": true,
           "default": true,

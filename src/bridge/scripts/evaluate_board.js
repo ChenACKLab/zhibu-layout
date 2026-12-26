@@ -23,10 +23,20 @@ if (targetBoardName) {
   if (m) targetPcb = m;
 }
 const pcbTab = await eda.dmt_EditorControl.openDocument(targetPcb.uuid);
-if (pcbTab) {
-  await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 30000);
-  await eda.dmt_EditorControl.activateDocument(pcbTab);
+if (!pcbTab) {
+  throw new Error(`Failed to open PCB document tab (${targetPcb.uuid}).`);
 }
+let tabReady = await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 30000);
+if (!tabReady) {
+  await new Promise((r) => setTimeout(r, 800));
+  tabReady = await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 15000);
+}
+if (!tabReady) {
+  throw new Error(
+    `PCB document tab did not become ready (${pcbTab}). In ONLINE mode, ensure no other JLCEDA window holds the edit lock on this cloud project.`
+  );
+}
+await eda.dmt_EditorControl.activateDocument(pcbTab);
 
 // 1. Copper layer count
 let copperLayerCount = 2;

@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import json
 import math
 import re
+import zipfile
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
+from src.bridge.lceda_cli import (
+    EdaCliError,
+    LcedaCli,
+    extract_cloud_uuid,
+    is_cloud_project_ref,
+    parse_project_ref,
+    resolve_eprj3_entry,
+)
 from src.bridge.units import MIL_TO_MM, mil_to_mm, point_mil_to_mm
 from src.schemas.board_context import (
     BBoxMm,
@@ -219,6 +230,120 @@ def _extract_pad_extent_mm(pad_obj: Any) -> tuple[float, float]:
         if w > 0 and h > 0:
             return (mil_to_mm(w), mil_to_mm(h))
     return (0.6, 0.6)
+
+
+def extract_footprint_local_bbox_mm(elib_bytes: bytes) -> tuple[float, float, float, float] | None:
+    """Extract exact unrotated component-local housing bounds `(min_x, min_y, max_x, max_y)` in mm
+    from a JLCEDA Pro `.elib` zip (`.elibu` Layer 48 COMPONENT_SHAPE / silkscreen + copper pads).
+
+    Explicitly ignores Layer 49 (pin-1 dot marks), Layer 13 (document notes/dimensions), and text attrs.
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(elib_bytes))
+    except Exception:
+        return None
+    elibu_names = [n for n in zf.namelist() if n.lower().endswith(".elibu")]
+    if not elibu_names:
+        return None
+
+    try:
+        txt = zf.read(elibu_names[0]).decode("utf-8", errors="replace")
+    except Exception:
+        return None
+
+    # Separate buckets so Layer 48 (COMPONENT_SHAPE) is preferred when present, falling back to silkscreen/assembly
+    shape_pts: list[tuple[float, float]] = []
+    silk_pts: list[tuple[float, float]] = []
+    pad_pts: list[tuple[float, float]] = []
+
+    def _collect_path_pts(path_obj: Any, bucket: list[tuple[float, float]]) -> None:
+        if not isinstance(path_obj, list) or not path_obj:
+            return
+        if all(isinstance(el, list) for el in path_obj):
+            for sub in path_obj:
+                _collect_path_pts(sub, bucket)
+            return
+        first = path_obj[0]
+        if isinstance(first, str):
+            op = first.upper()
+            if op == "CIRCLE" and len(path_obj) >= 4:
+                cx, cy, r = float(path_obj[1]), float(path_obj[2]), abs(float(path_obj[3]))
+                bucket.extend([(cx - r, cy - r), (cx + r, cy + r)])
+                return
+            if op == "R" and len(path_obj) >= 5:
+                pts = _extract_polygon_points_mil(path_obj)
+                bucket.extend(pts)
+                return
+        pts = _extract_polygon_points_mil(path_obj)
+        bucket.extend(pts)
+
+    for ln in txt.splitlines():
+        if "||" not in ln:
+            continue
+        hdr_s, body_s = ln.split("||", 1)
+        body_s = body_s.rstrip("|").strip()
+        try:
+            hdr = json.loads(hdr_s)
+            rec_type = str(hdr.get("type") or "").upper()
+            if rec_type not in {"POLY", "LINE", "ARC", "CIRCLE", "PAD"}:
+                continue
+            body = json.loads(body_s)
+        except Exception:
+            continue
+
+        layer_id = int(body.get("layerId", 0) or 0)
+        if rec_type == "PAD":
+            cx = body.get("centerX")
+            cy = body.get("centerY")
+            if not isinstance(cx, (int, float)) or not isinstance(cy, (int, float)):
+                continue
+            dp = body.get("defaultPad") or {}
+            pw = float(dp.get("width") or 0.0)
+            ph = float(dp.get("height") or pw)
+            ang = float(body.get("padAngle") or 0.0) % 180.0
+            if 45.0 <= ang <= 135.0:
+                pw, ph = ph, pw
+            pad_pts.extend(
+                [
+                    (float(cx) - pw * 0.5, float(cy) - ph * 0.5),
+                    (float(cx) + pw * 0.5, float(cy) + ph * 0.5),
+                ]
+            )
+            continue
+
+        # Target bucket by layer: 48 = COMPONENT_SHAPE; 3/4 = Silkscreen; 9/10 = Assembly
+        if layer_id == 48:
+            target = shape_pts
+        elif layer_id in {3, 4, 9, 10}:
+            target = silk_pts
+        else:
+            continue
+
+        if rec_type == "POLY" and "path" in body:
+            _collect_path_pts(body["path"], target)
+        elif rec_type == "LINE":
+            x1, y1 = body.get("startX"), body.get("startY")
+            x2, y2 = body.get("endX"), body.get("endY")
+            if all(isinstance(v, (int, float)) for v in (x1, y1, x2, y2)):
+                target.extend([(float(x1), float(y1)), (float(x2), float(y2))])
+        elif rec_type == "CIRCLE":
+            cx, cy, r = body.get("centerX"), body.get("centerY"), body.get("radius")
+            if all(isinstance(v, (int, float)) for v in (cx, cy, r)):
+                rf = abs(float(r))
+                target.extend([(float(cx) - rf, float(cy) - rf), (float(cx) + rf, float(cy) + rf)])
+
+    body_pts = (shape_pts if shape_pts else silk_pts) + pad_pts
+    if len(body_pts) < 2:
+        return None
+
+    xs = [mil_to_mm(p[0]) for p in body_pts]
+    ys = [mil_to_mm(p[1]) for p in body_pts]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    # Sanity guard against corrupted or massive stray drawing primitives (> 120mm)
+    if (max_x - min_x) > 120.0 or (max_y - min_y) > 120.0 or (max_x - min_x) < 0.2 or (max_y - min_y) < 0.2:
+        return None
+    return (round(min_x, 4), round(min_y, 4), round(max_x, 4), round(max_y, 4))
 
 
 def _estimate_body_size_mm(
@@ -508,13 +633,32 @@ def normalize_raw_board(
             if net_name:
                 net_to_pins[str(net_name)].append(f"{des}.{rp.get('padNumber', '')}")
 
-    net_types = {n: _classify_net(n, diff_net_set) for n in net_to_pins}
+    all_net_uppers = {n.upper() for n in net_to_pins}
+    has_hbridge_motor_bus = bool(all_net_uppers & {"BIN1", "BIN2", "PWMA", "PWMB", "STBY", "AO1", "BO1"})
+    net_types = {}
+    for n in net_to_pins:
+        nt = _classify_net(n, diff_net_set)
+        if nt == "ANALOG" and has_hbridge_motor_bus and re.match(r"^AIN[12]$", n.upper()):
+            nt = "SIGNAL"
+        net_types[n] = nt
     nets = [
         NetInfo(name=n, net_type=net_types[n], pin_refs=sorted(set(prefs)))  # type: ignore[arg-type]
         for n, prefs in sorted(net_to_pins.items())
     ]
 
-    # 2. Build components
+    # 2. Pre-extract true asymmetric local footprint bounds from embedded `.elib` files
+    fp_bounds_cache: dict[str, tuple[float, float, float, float]] = {}
+    for fp_uuid, fp_b64 in (raw.get("footprintFiles") or {}).items():
+        if not fp_uuid or not fp_b64:
+            continue
+        try:
+            bounds = extract_footprint_local_bbox_mm(base64.b64decode(str(fp_b64)))
+            if bounds is not None:
+                fp_bounds_cache[str(fp_uuid)] = bounds
+        except Exception:
+            pass
+
+    # 2b. Build components
     components: list[ComponentInfo] = []
     mounting_holes: list[MountingHole] = []
 
@@ -600,7 +744,16 @@ def normalize_raw_board(
         else:
             name = raw_name or mpn or value or des
         footprint = str(rc.get("footprint") or "")
-        body_size = _estimate_body_size_mm(footprint, name, pins, raw_pins, rot)
+        fp_uuid = str(rc.get("footprintUuid") or "")
+        body_bounds_local = fp_bounds_cache.get(fp_uuid)
+        if body_bounds_local is not None:
+            bminx, bminy, bmaxx, bmaxy = body_bounds_local
+            body_size = SizeMm(
+                width=round(max(0.5, bmaxx - bminx), 3),
+                height=round(max(0.5, bmaxy - bminy), 3),
+            )
+        else:
+            body_size = _estimate_body_size_mm(footprint, name, pins, raw_pins, rot)
         cat_hint, is_edge = _classify_component(des, name, footprint, pins, net_types)
         layer_str = LAYER_ID_MAP.get(int(rc.get("layer", 1)), "TOP")
 
@@ -632,6 +785,7 @@ def normalize_raw_board(
                 layer=layer_str,  # type: ignore[arg-type]
                 current_pose=PoseMm(x_mm=cx_mm, y_mm=cy_mm, rotation_deg=round(rot, 2)),
                 body_size_mm=body_size,
+                body_bounds_local_mm=body_bounds_local,
                 pins=pins,
                 category_hint=cat_hint,
                 is_edge_candidate=is_edge,
@@ -727,11 +881,18 @@ def normalize_raw_board(
     proj = raw.get("project") or {}
     norm_mode = run_mode if run_mode in {"ONLINE", "HALF_OFFLINE", "OFFLINE"} else "ONLINE"
 
+    if is_cloud_project_ref(project_path):
+        norm_project_path = str(project_path).strip()
+        fallback_name = extract_cloud_uuid(project_path) or "cloud_project"
+    else:
+        norm_project_path = str(Path(project_path).resolve()).replace("\\", "/")
+        fallback_name = Path(project_path).stem
+
     return BoardContext(
         schema_version="1.0",
         project=ProjectMeta(
-            name=str(proj.get("name") or Path(project_path).stem),
-            project_path=str(Path(project_path).resolve()).replace("\\", "/"),
+            name=str(proj.get("name") or fallback_name),
+            project_path=norm_project_path,
             project_uuid=str(proj.get("uuid") or ""),
             board_name=str(proj.get("boardName") or "Board1"),
             pcb_uuid=str(proj.get("pcbUuid") or ""),
@@ -766,26 +927,77 @@ def parse_eprj3_project(
     cli: LcedaCli | None = None,
     headless: bool = True,
 ) -> BoardContext:
-    """Open a real `.eprj3` project via `lceda-pro`, extract full PCB/SCH data, and return `BoardContext`."""
+    """Open a `.eprj3`, `.epro2`, or `cloud:<uuid>` project via `lceda-pro` and return `BoardContext`."""
     client = cli or LcedaCli()
-    _, eprj3_file = resolve_eprj3_entry(project_path)
+    ref = parse_project_ref(project_path)
     version = client.get_version()
     run_mode = client.mode_query()
 
     args = {"boardName": board_name} if board_name else None
-    with client.open_eprj3(eprj3_file, headless=headless, force_stage_copy=True) as staged:
-        raw = client.invoke_file(
-            staged.session.session_id,
-            PARSE_SCRIPT,
-            args=args,
-            timeout_ms=90000,
+    if ref.kind == "cloud" and ref.cloud_uuid:
+        if str(run_mode).upper() != "ONLINE":
+            raise EdaCliError(
+                f"Cannot open cloud project '{project_path}' while client run mode is '{run_mode}'. "
+                "Switch JLCEDA Pro desktop client to ONLINE mode and sign in first.",
+                code="CLOUD_REQUIRES_ONLINE_MODE",
+            )
+        with client.open_cloud_project(ref.cloud_uuid, headless=headless) as cs:
+            raw = client.invoke_file(
+                cs.session.session_id,
+                PARSE_SCRIPT,
+                args=args,
+                timeout_ms=90000,
+            )
+        source_label: str | Path = f"cloud:{ref.cloud_uuid}"
+    elif ref.kind == "epro" and ref.path is not None:
+        if str(run_mode).upper() != "ONLINE":
+            raise EdaCliError(
+                f"Parsing `.epro2`/`.epro` archive '{ref.path}' requires JLCEDA Pro ONLINE mode "
+                f"(current mode: '{run_mode}').",
+                code="CLOUD_REQUIRES_ONLINE_MODE",
+            )
+        tmp_cloud = client.import_epro2_to_cloud(
+            ref.path,
+            friendly_name=f"_zhibu_tmp_parse_{ref.path.stem}",
+            description="Temporary parse workspace created by zhibu-layout prepare",
         )
+        try:
+            with client.open_cloud_project(tmp_cloud.uuid, headless=headless) as cs:
+                raw = client.invoke_file(
+                    cs.session.session_id,
+                    PARSE_SCRIPT,
+                    args=args,
+                    timeout_ms=90000,
+                )
+        finally:
+            try:
+                client.delete_cloud_project(tmp_cloud.uuid)
+            except Exception:
+                pass
+        source_label = ref.path
+    else:
+        if str(run_mode).upper() == "ONLINE":
+            raise EdaCliError(
+                "JLCEDA Pro is currently in ONLINE (Cloud) mode. Opening a local `.eprj3` folder via CLI "
+                "downgrades the running bridge to HALF_OFFLINE until restart. In ONLINE mode, pass "
+                "`cloud:<uuid>` (see `zhibu-layout cloud list`) or a `.epro2`/`.epro` archive to `prepare`.",
+                code="EPRJ3_IN_ONLINE_MODE",
+            )
+        _, eprj3_file = resolve_eprj3_entry(project_path)
+        with client.open_eprj3(eprj3_file, headless=headless, force_stage_copy=True) as staged:
+            raw = client.invoke_file(
+                staged.session.session_id,
+                PARSE_SCRIPT,
+                args=args,
+                timeout_ms=90000,
+            )
+        source_label = eprj3_file
 
     if not isinstance(raw, dict):
         raise RuntimeError(f"parse_board.js returned unexpected payload: {type(raw)}")
     return normalize_raw_board(
         raw,
-        project_path=eprj3_file,
+        project_path=source_label,
         cli_version=version,
         run_mode=run_mode,
     )

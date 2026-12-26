@@ -8,16 +8,24 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import os
 import subprocess
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from shapely.geometry import Polygon
 
-from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
+from src.bridge.lceda_cli import (
+    EdaCliError,
+    LcedaCli,
+    parse_project_ref,
+    resolve_eprj3_entry,
+    sanitize_cloud_project_slug,
+)
 from src.bridge.units import mm_to_mil
 from src.schemas.board_context import BoardContext
 from src.schemas.engineering_profile import EngineeringProfile, load_engineering_profile
@@ -50,7 +58,7 @@ LAYER_NAME_TO_EDA_ID: dict[str, int] = {
 @dataclass
 class EngineExecutionResult:
     output_project_dir: Path
-    output_eprj3_file: Path
+    output_eprj3_file: Path | None
     legalized: LegalizedLayout
     modified_count: int
     initial_ratlines: int
@@ -63,6 +71,9 @@ class EngineExecutionResult:
     power_plans: list[PowerNetPlan] = field(default_factory=list)
     v2_stats: dict[str, Any] = field(default_factory=dict)
     eda_project_eprj3: Path | None = None
+    cloud_project_uuid: str | None = None
+    cloud_project_name: str | None = None
+    output_epro2_file: Path | None = None
 
 
 def _build_pour_polygon_mil(context: BoardContext, inset_mm: float = 0.35) -> list[Any]:
@@ -376,6 +387,10 @@ class LayoutEngineExecutor:
         watch_delay_ms: int = 350,
         save_to_eda_projects: bool = True,
         eda_project_name: str | None = None,
+        save_target: Literal["auto", "cloud", "local"] = "auto",
+        cloud_team: str | None = None,
+        cloud_folder_uuid: str | None = None,
+        cloud_in_place: bool = False,
     ) -> EngineExecutionResult:
         t0 = time.perf_counter()
         warnings: list[str] = []
@@ -454,71 +469,98 @@ class LayoutEngineExecutor:
             staged_plan["enabled"] = False
 
         out_dir = Path(output_project_dir).resolve()
-        _, src_eprj3 = resolve_eprj3_entry(project_path)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        proj_ref = parse_project_ref(project_path)
 
-        live_session_id: str | None = None
-        live_eprj3_path: str | None = None
-        eda_project_eprj3: Path | None = None
-        target_eda_name = eda_project_name or f"zhibu-{context.project.name}"
-        with self.cli.open_eprj3(
-            src_eprj3,
-            write_back_dir=out_dir,
-            headless=headless,
-            force_stage_copy=True,
-            keep_open=bool(keep_open and not headless),
-            persist_in_eda_projects=bool(save_to_eda_projects),
-            live_project_name=target_eda_name,
-        ) as staged:
-            if save_to_eda_projects or (keep_open and not headless):
-                eda_project_eprj3 = staged.staged_eprj3_file.resolve()
-                live_eprj3_path = str(eda_project_eprj3).replace("\\", "/")
-            if keep_open and not headless:
-                live_session_id = staged.session.session_id
-            res = self.cli.invoke_file(
-                staged.session.session_id,
+        # Resolve execution target: JLCEDA Cloud (ONLINE mode) vs local `.eprj3`
+        try:
+            detected_run_mode = str(self.cli.mode_query() or "").upper()
+        except Exception:
+            detected_run_mode = "HALF_OFFLINE"
+
+        if save_target == "local":
+            if proj_ref.kind != "eprj3":
+                raise EdaCliError(
+                    f"`--save-target local` requires a local `.eprj3` project input, got: {project_path}",
+                    code="LOCAL_REQUIRES_EPRJ3",
+                )
+            use_cloud = False
+        elif save_target == "cloud" or proj_ref.kind in {"cloud", "epro"}:
+            if detected_run_mode != "ONLINE":
+                raise EdaCliError(
+                    f"JLCEDA Cloud execution requires the desktop client to be in ONLINE mode "
+                    f"(current mode: '{detected_run_mode}'). Switch JLCEDA Pro to 全在线模式 and sign in, "
+                    "or pass `--save-target local` for local `.eprj3` builds.",
+                    code="CLOUD_REQUIRES_ONLINE_MODE",
+                )
+            if proj_ref.kind == "eprj3":
+                raise EdaCliError(
+                    "Opening a local `.eprj3` folder via CLI in JLCEDA Pro v4.1.x silently downgrades the running "
+                    "bridge from ONLINE to HALF_OFFLINE until restart. In ONLINE mode, pass a JLCEDA Cloud project "
+                    "(`cloud:<uuid>`, discoverable via `zhibu-layout cloud list`) or a `.epro2`/`.epro` archive.",
+                    code="EPRJ3_IN_ONLINE_MODE",
+                )
+            use_cloud = True
+        else:
+            # save_target == "auto" with local `.eprj3`:
+            # Protect the user's live ONLINE bridge from silent downgrade if they pass a local `.eprj3`!
+            if detected_run_mode == "ONLINE" and save_to_eda_projects:
+                raise EdaCliError(
+                    "JLCEDA Pro is currently in ONLINE (Cloud) mode. Opening a local `.eprj3` folder via CLI "
+                    "would downgrade the running bridge to HALF_OFFLINE until restart. Pass a cloud project "
+                    "(`cloud:<uuid>`, see `zhibu-layout cloud list`) or `.epro2`/`.epro` archive to build natively "
+                    "in JLCEDA Cloud, or pass `--save-target local` to explicitly run a local `.eprj3` build.",
+                    code="EPRJ3_IN_ONLINE_MODE",
+                )
+            use_cloud = False
+
+        invoke_args = {
+            "boardName": context.project.board_name,
+            "placements": placements_payload,
+            "pourLayers": pour_layer_ids,
+            "pourPolygonMil": pour_poly_mil,
+            "routerMode": effective_router_mode,
+            "routeOptimization": route_optimization,
+            "engineConfig": engine_config,
+            "stagedPlan": staged_plan,
+            "powerRuleConfig": power_rule_config,
+            "shellKeepouts": shell_keepouts,
+            "crystalKeepouts": [ck.to_eda_mil() for ck in v2_geom.crystal_keepouts],
+            "crystalGndBridges": v2_geom.crystal_gnd_bridges,
+            "stage1Vias": [v.to_eda_mil() for v in v2_geom.stage1_vias],
+            "crystalFenceVias": [v.to_eda_mil() for v in v2_geom.crystal_fence_vias],
+            "stitchingViaCandidates": [v.to_eda_mil() for v in v2_geom.stitching_via_candidates],
+            "localPowerPours": [lp.to_eda_mil() for lp in v2_geom.local_power_pours],
+            "silkscreenPlan": silk_plan.to_eda_mil(),
+            "watchMode": not headless,
+            "watchDelayMs": int(watch_delay_ms) if not headless else 0,
+            "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,
+        }
+        invoke_timeout_ms = max(240000, (autoroute_timeout_sec + 150) * 1000)
+
+        def _run_session_pipeline(session_id: str) -> tuple[dict[str, Any], Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"], str, list[dict[str, Any]], bool]:
+            res_local = self.cli.invoke_file(
+                session_id,
                 APPLY_ROUTE_SCRIPT,
-                args={
-                    "boardName": context.project.board_name,
-                    "placements": placements_payload,
-                    "pourLayers": pour_layer_ids,
-                    "pourPolygonMil": pour_poly_mil,
-                    "routerMode": effective_router_mode,
-                    "routeOptimization": route_optimization,
-                    "engineConfig": engine_config,
-                    "stagedPlan": staged_plan,
-                    "powerRuleConfig": power_rule_config,
-                    "shellKeepouts": shell_keepouts,
-                    "crystalKeepouts": [ck.to_eda_mil() for ck in v2_geom.crystal_keepouts],
-                    "crystalGndBridges": v2_geom.crystal_gnd_bridges,
-                    "stage1Vias": [v.to_eda_mil() for v in v2_geom.stage1_vias],
-                    "crystalFenceVias": [v.to_eda_mil() for v in v2_geom.crystal_fence_vias],
-                    "stitchingViaCandidates": [v.to_eda_mil() for v in v2_geom.stitching_via_candidates],
-                    "localPowerPours": [lp.to_eda_mil() for lp in v2_geom.local_power_pours],
-                    "silkscreenPlan": silk_plan.to_eda_mil(),
-                    "watchMode": not headless,
-                    "watchDelayMs": int(watch_delay_ms) if not headless else 0,
-                    "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,
-                },
-                timeout_ms=max(240000, (autoroute_timeout_sec + 150) * 1000),
+                args=invoke_args,
+                timeout_ms=invoke_timeout_ms,
             )
-
-            routing_info = res.get("routingInfo") or {}
-            pour_results = list(res.get("pourResults") or [])
-            saved = bool(res.get("saved", False))
-            router_backend: Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"] = (
-                routing_info.get("backend")
-                if routing_info.get("backend") in {"lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"}
+            r_info = res_local.get("routingInfo") or {}
+            p_res = list(res_local.get("pourResults") or [])
+            sv = bool(res_local.get("saved", False))
+            r_backend: Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"] = (
+                r_info.get("backend")
+                if r_info.get("backend") in {"lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"}
                 else "placement_only_fallback"
             )
-            routing_state = str(routing_info.get("state") or "unknown")
+            r_state = str(r_info.get("state") or "unknown")
 
-            # Optional external Freerouting DSN -> SES -> import pass
-            if use_freerouting and routing_info.get("dsnBase64"):
+            if use_freerouting and r_info.get("dsnBase64"):
                 work_dsn_dir = out_dir.parent / "_freerouting_tmp"
                 work_dsn_dir.mkdir(parents=True, exist_ok=True)
                 dsn_file = work_dsn_dir / "board.dsn"
                 ses_file = work_dsn_dir / "board.ses"
-                dsn_file.write_bytes(base64.b64decode(routing_info["dsnBase64"]))
+                dsn_file.write_bytes(base64.b64decode(r_info["dsnBase64"]))
                 proc = subprocess.run(
                     [java_bin, "-jar", freerouting_jar, "-de", str(dsn_file), "-do", str(ses_file), "-mp", "20"],
                     capture_output=True,
@@ -528,7 +570,7 @@ class LayoutEngineExecutor:
                 if proc.returncode == 0 and ses_file.exists():
                     ses_b64 = base64.b64encode(ses_file.read_bytes()).decode("ascii")
                     imp_res = self.cli.invoke_file(
-                        staged.session.session_id,
+                        session_id,
                         IMPORT_SES_SCRIPT,
                         args={
                             "boardName": context.project.board_name,
@@ -538,25 +580,135 @@ class LayoutEngineExecutor:
                         },
                         timeout_ms=90000,
                     )
-                    router_backend = "freerouting_dsn_ses"
-                    routing_state = "completed" if imp_res.get("imported") else "ses_import_failed"
-                    pour_results = list(imp_res.get("pourResults") or [])
-                    saved = bool(imp_res.get("saved", False))
+                    r_backend = "freerouting_dsn_ses"
+                    r_state = "completed" if imp_res.get("imported") else "ses_import_failed"
+                    p_res = list(imp_res.get("pourResults") or [])
+                    sv = bool(imp_res.get("saved", False))
                 else:
                     warnings.append(f"Freerouting 执行失败 (rc={proc.returncode}): {proc.stderr[:200]}")
-                    router_backend = "placement_only_fallback"
-                    routing_state = "failed"
+                    r_backend = "placement_only_fallback"
+                    r_state = "failed"
 
-            if res.get("applyErrors"):
-                warnings.extend([str(e) for e in res["applyErrors"]])
-            if routing_info.get("error"):
-                warnings.append(f"Routing detail: {routing_info['error']}")
+            if res_local.get("applyErrors"):
+                warnings.extend([str(e) for e in res_local["applyErrors"]])
+            if r_info.get("error"):
+                warnings.append(f"Routing detail: {r_info['error']}")
+            return res_local, r_backend, r_state, p_res, sv
 
-        _, out_eprj3 = resolve_eprj3_entry(out_dir)
-        pcb_files = list((out_dir / "pcb").glob("*.epcb2"))
-        if not pcb_files or pcb_files[0].stat().st_size == 0:
-            raise RuntimeError(f"Writeback verification failed: no non-empty .epcb2 under {out_dir / 'pcb'}")
+        live_session_id: str | None = None
+        live_eprj3_path: str | None = None
+        eda_project_eprj3: Path | None = None
+        out_eprj3: Path | None = None
+        cloud_project_uuid: str | None = None
+        cloud_project_name: str | None = None
+        output_epro2_file: Path | None = None
 
+        if use_cloud:
+            target_friendly = eda_project_name or f"智布-{context.project.name}"
+            ts_slug = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
+            cloud_slug = f"{sanitize_cloud_project_slug(target_friendly)}-{ts_slug}"
+            backup_epro2 = out_dir / f"{sanitize_cloud_project_slug(target_friendly)}.epro2"
+
+            # Always close the build session on exit in Cloud mode (`keep_open=False`) so JLCEDA Cloud
+            # releases its exclusive document edit lock before FreshSessionEvaluator reopens the project!
+            # (`run_build` reopens the verified Cloud board visibly after DRC verification if `--keep-open`.)
+            open_sig = inspect.signature(self.cli.open_cloud_project)
+            supports_single_session = "clone_from_uuid" in open_sig.parameters
+
+            if supports_single_session and proj_ref.kind == "cloud" and proj_ref.cloud_uuid and not cloud_in_place:
+                open_cm = self.cli.open_cloud_project(
+                    None,
+                    headless=headless,
+                    keep_open=False,
+                    export_epro2_path=backup_epro2,
+                    clone_from_uuid=proj_ref.cloud_uuid,
+                    friendly_name=target_friendly,
+                    project_name=cloud_slug,
+                    team_hint=cloud_team,
+                    folder_uuid=cloud_folder_uuid,
+                )
+            elif supports_single_session and proj_ref.kind == "epro" and proj_ref.path is not None:
+                open_cm = self.cli.open_cloud_project(
+                    None,
+                    headless=headless,
+                    keep_open=False,
+                    export_epro2_path=backup_epro2,
+                    import_epro2_path=proj_ref.path,
+                    friendly_name=target_friendly,
+                    project_name=cloud_slug,
+                    description=f"智布 Layout (zhibu-layout) 全在线云端自动布局布线工程 | {context.project.name}",
+                    team_hint=cloud_team,
+                    folder_uuid=cloud_folder_uuid,
+                )
+            else:
+                if proj_ref.kind == "cloud" and proj_ref.cloud_uuid:
+                    if cloud_in_place:
+                        cloud_project_uuid = proj_ref.cloud_uuid
+                        cloud_project_name = target_friendly
+                    else:
+                        cloned = self.cli.clone_cloud_project(
+                            proj_ref.cloud_uuid,
+                            friendly_name=target_friendly,
+                            project_name=cloud_slug,
+                            team_hint=cloud_team,
+                            folder_uuid=cloud_folder_uuid,
+                        )
+                        cloud_project_uuid = cloned.uuid
+                        cloud_project_name = cloned.friendly_name
+                elif proj_ref.kind == "epro" and proj_ref.path is not None:
+                    imported = self.cli.import_epro2_to_cloud(
+                        proj_ref.path,
+                        friendly_name=target_friendly,
+                        project_name=cloud_slug,
+                        description=f"智布 Layout (zhibu-layout) 全在线云端自动布局布线工程 | {context.project.name}",
+                        team_hint=cloud_team,
+                        folder_uuid=cloud_folder_uuid,
+                    )
+                    cloud_project_uuid = imported.uuid
+                    cloud_project_name = imported.friendly_name
+                open_cm = self.cli.open_cloud_project(
+                    cloud_project_uuid,
+                    headless=headless,
+                    keep_open=False,
+                    export_epro2_path=backup_epro2,
+                )
+
+            with open_cm as cloud_sess:
+                cloud_project_uuid = cloud_sess.project_uuid
+                cloud_project_name = target_friendly or cloud_sess.friendly_name
+                res, router_backend, routing_state, pour_results, saved = _run_session_pipeline(
+                    cloud_sess.session.session_id
+                )
+
+            if backup_epro2.is_file() and backup_epro2.stat().st_size > 0:
+                output_epro2_file = backup_epro2
+        else:
+            _, src_eprj3 = resolve_eprj3_entry(project_path)
+            target_eda_name = eda_project_name or f"zhibu-{context.project.name}"
+            with self.cli.open_eprj3(
+                src_eprj3,
+                write_back_dir=out_dir,
+                headless=headless,
+                force_stage_copy=True,
+                keep_open=bool(keep_open and not headless),
+                persist_in_eda_projects=bool(save_to_eda_projects),
+                live_project_name=target_eda_name,
+            ) as staged:
+                if save_to_eda_projects or (keep_open and not headless):
+                    eda_project_eprj3 = staged.staged_eprj3_file.resolve()
+                    live_eprj3_path = str(eda_project_eprj3).replace("\\", "/")
+                if keep_open and not headless:
+                    live_session_id = staged.session.session_id
+                res, router_backend, routing_state, pour_results, saved = _run_session_pipeline(
+                    staged.session.session_id
+                )
+
+            _, out_eprj3 = resolve_eprj3_entry(out_dir)
+            pcb_files = list((out_dir / "pcb").glob("*.epcb2"))
+            if not pcb_files or pcb_files[0].stat().st_size == 0:
+                raise RuntimeError(f"Writeback verification failed: no non-empty .epcb2 under {out_dir / 'pcb'}")
+
+        routing_info = res.get("routingInfo") or {}
         latency = round(time.perf_counter() - t0, 3)
         v2_stats = {
             "profile": self.profile.profile_name,
@@ -580,6 +732,13 @@ class LayoutEngineExecutor:
                 "liveSessionId": live_session_id,
                 "liveProjectEprj3": live_eprj3_path,
             },
+            "cloud": {
+                "enabled": use_cloud,
+                "projectUuid": cloud_project_uuid,
+                "friendlyName": cloud_project_name,
+                "inPlace": bool(use_cloud and proj_ref.kind == "cloud" and cloud_in_place),
+                "outputEpro2": str(output_epro2_file).replace("\\", "/") if output_epro2_file else None,
+            },
             "powerCalcTable": [p.to_traceable_dict() for p in power_plans],
         }
         return EngineExecutionResult(
@@ -597,4 +756,7 @@ class LayoutEngineExecutor:
             power_plans=power_plans,
             v2_stats=v2_stats,
             eda_project_eprj3=eda_project_eprj3,
+            cloud_project_uuid=cloud_project_uuid,
+            cloud_project_name=cloud_project_name,
+            output_epro2_file=output_epro2_file,
         )

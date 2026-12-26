@@ -8,6 +8,8 @@ as human engineers and CI scripts.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import importlib.util
 import json
 import re
@@ -24,11 +26,18 @@ from rich.console import Console
 from rich.table import Table
 
 from src.benchmark_csv import append_benchmark_csv
-from src.bridge.lceda_cli import EdaCliError, LcedaCli, parse_version_tuple
+from src.bridge.lceda_cli import (
+    EdaCliError,
+    LcedaCli,
+    parse_project_ref,
+    parse_version_tuple,
+    sanitize_cloud_project_slug,
+)
 from src.engine import LayoutEngineExecutor
-from src.evaluator import FreshSessionEvaluator, render_eval_markdown
+from src.evaluator import FreshSessionEvaluator, render_eval_html, render_eval_markdown
 from src.knowledge import KnowledgeRetriever
 from src.paths import (
+    get_bridge_script_path,
     get_datasheet_dir,
     get_default_profile_path,
     get_rules_path,
@@ -41,7 +50,8 @@ from src.schemas.eval_report import ProviderName, RunTelemetry
 from src.schemas.layout_constraints import LayoutConstraints
 from src.schemas.layout_plan import LayoutPlan
 
-ATOMIC_SUBCOMMANDS = frozenset({"doctor", "profile", "prepare", "validate-plan", "build"})
+ATOMIC_SUBCOMMANDS = frozenset({"doctor", "profile", "prepare", "validate-plan", "build", "cloud", "export"})
+EXPORT_MFG_SCRIPT = get_bridge_script_path("export_manufacturing.js")
 MIN_EDA_VERSION = (4, 1, 70)
 VALID_PROVIDERS: tuple[str, ...] = get_args(ProviderName)
 REQUIRED_MODULES = ("pydantic", "yaml", "shapely", "pypdf", "rich", "numpy")
@@ -159,6 +169,7 @@ def run_doctor(*, cli: LcedaCli | None = None) -> dict[str, Any]:
         try:
             mode = active_cli.mode_query()
             eda_info["run_mode"] = mode
+            eda_info["cloud_ready"] = str(mode).upper() == "ONLINE"
             if str(mode).upper() == "OFFLINE":
                 warnings.append(
                     "EDA client is in OFFLINE mode: local `.eprj3` layout/routing works, "
@@ -362,6 +373,20 @@ def render_prepare_summary(
     return md_text, payload
 
 
+def _resolve_active_project_alias(project_path: str | Path, cli: LcedaCli) -> str | Path:
+    """Allow `--project active` to bind to the user's currently open JLCEDA Pro project (read-only)."""
+    if isinstance(project_path, str) and project_path.strip().lower() == "active":
+        active = cli.get_active_user_project()
+        if not active or not active.get("ref"):
+            raise EdaCliError(
+                "No open project detected in any running JLCEDA Pro user window (`origin: user`). "
+                "Open a project in JLCEDA Pro first, or pass `cloud:<uuid>` / `.epro2` / `.eprj3` explicitly.",
+                code="NO_ACTIVE_USER_PROJECT",
+            )
+        return str(active["ref"])
+    return project_path
+
+
 def run_prepare(
     *,
     project_path: str | Path,
@@ -376,9 +401,10 @@ def run_prepare(
     out_root = Path(out_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     active_cli = cli or LcedaCli()
+    resolved_project = _resolve_active_project_alias(project_path, active_cli)
     profile = load_engineering_profile(profile_path)
 
-    context = parse_eprj3_project(project_path, cli=active_cli, headless=headless)
+    context = parse_eprj3_project(resolved_project, cli=active_cli, headless=headless)
     constraints = KnowledgeRetriever().retrieve(context)
 
     ctx_path = out_root / "board_context.json"
@@ -496,6 +522,301 @@ def run_validate_plan(
     }
 
 
+def run_cloud_list(
+    *,
+    team_hint: str | None = None,
+    limit: int = 50,
+    cli: LcedaCli | None = None,
+) -> dict[str, Any]:
+    """List cloud teams and projects when JLCEDA Pro desktop client is in ONLINE mode."""
+    active_cli = cli or LcedaCli()
+    mode = str(active_cli.mode_query()).upper()
+    if mode != "ONLINE":
+        raise EdaCliError(
+            f"JLCEDA Cloud listing requires ONLINE mode (current mode: '{mode}'). "
+            "Switch JLCEDA Pro to 全在线模式 and sign in first.",
+            code="CLOUD_REQUIRES_ONLINE_MODE",
+        )
+    with active_cli.session(None, headless=True) as sess:
+        teams = active_cli.list_cloud_teams(session_id=sess.session_id)
+        projects = active_cli.list_cloud_projects(
+            team_hint=team_hint,
+            limit=limit,
+            session_id=sess.session_id,
+        )
+    return {
+        "ok": True,
+        "run_mode": mode,
+        "teams": [{"uuid": t.uuid, "name": t.name, "identity": t.identity} for t in teams],
+        "projects": [
+            {
+                "uuid": p.uuid,
+                "ref": f"cloud:{p.uuid}",
+                "friendly_name": p.friendly_name,
+                "team_uuid": p.team_uuid,
+                "folder_uuid": p.folder_uuid,
+                "item_type": p.item_type,
+            }
+            for p in projects
+        ],
+    }
+
+
+def run_cloud_import(
+    *,
+    source_path: str | Path,
+    friendly_name: str | None = None,
+    project_name: str | None = None,
+    description: str = "",
+    team_hint: str | None = None,
+    folder_uuid: str | None = None,
+    cli: LcedaCli | None = None,
+) -> dict[str, Any]:
+    """Import a local `.epro2`/`.epro` or `.eprj3` project directly into JLCEDA Cloud."""
+    active_cli = cli or LcedaCli()
+    mode = str(active_cli.mode_query()).upper()
+    if mode != "ONLINE":
+        raise EdaCliError(
+            f"JLCEDA Cloud import requires ONLINE mode (current mode: '{mode}'). "
+            "Switch JLCEDA Pro to 全在线模式 and sign in first.",
+            code="CLOUD_REQUIRES_ONLINE_MODE",
+        )
+    ref = parse_project_ref(source_path)
+    if ref.kind == "cloud":
+        raise EdaCliError("Input is already a JLCEDA Cloud project reference.", code="ALREADY_CLOUD_PROJECT")
+
+    if ref.kind == "eprj3":
+        raise EdaCliError(
+            "Opening a local `.eprj3` folder via CLI in ONLINE mode silently downgrades JLCEDA Pro's bridge "
+            "to HALF_OFFLINE before cloud import can run. Export the `.eprj3` to `.epro2` first (in JLCEDA Pro "
+            "or HALF_OFFLINE mode), then run `zhibu-layout cloud import --file <board.epro2>`.",
+            code="EPRJ3_IN_ONLINE_MODE",
+        )
+    if ref.kind != "epro" or ref.path is None:
+        raise FileNotFoundError(f"Unsupported project source for cloud import: {source_path}")
+
+    eff_friendly = friendly_name or ref.path.stem
+    imported = active_cli.import_epro2_to_cloud(
+        ref.path,
+        friendly_name=eff_friendly,
+        project_name=project_name,
+        description=description or f"Imported by zhibu-layout from {ref.path.name}",
+        team_hint=team_hint,
+        folder_uuid=folder_uuid,
+    )
+
+    return {
+        "ok": True,
+        "run_mode": mode,
+        "uuid": imported.uuid,
+        "ref": f"cloud:{imported.uuid}",
+        "friendly_name": imported.friendly_name,
+        "team_uuid": imported.team_uuid,
+        "folder_uuid": imported.folder_uuid,
+    }
+
+
+def run_cloud_active(*, cli: LcedaCli | None = None) -> dict[str, Any]:
+    """Inspect the active project currently open in the user's running JLCEDA Pro window (read-only)."""
+    active_cli = cli or LcedaCli()
+    active = active_cli.get_active_user_project()
+    if not active:
+        return {
+            "ok": False,
+            "exit_code": 1,
+            "active": None,
+            "message": "No active project found in a running JLCEDA Pro user window.",
+        }
+    return {
+        "ok": True,
+        "exit_code": 0,
+        "active": active,
+        "suggested_prepare_cmd": f'zhibu-layout prepare --project "{active["ref"]}" --out-dir "./zhibu_work"',
+    }
+
+
+def run_export_manufacturing(
+    *,
+    project_path: str | Path,
+    out_dir: str | Path,
+    board_name: str | None = None,
+    include_3d: bool = True,
+    include_ibom: bool = True,
+    include_pdf: bool = True,
+    allow_drc_errors: bool = False,
+    cli: LcedaCli | None = None,
+) -> dict[str, Any]:
+    """DRC=0-gated JLCPCB production package exporter (Gerber, BOM, CPL, 3D STEP, iBOM, PDF)."""
+    active_cli = cli or LcedaCli()
+    resolved = _resolve_active_project_alias(project_path, active_cli)
+    ref = parse_project_ref(resolved)
+    mode = str(active_cli.mode_query() or "").upper()
+    cli_version = active_cli.get_version()
+
+    def _run_export_in_session(session_id: str, file_prefix: str) -> tuple[dict[str, Any], dict[str, bytes]]:
+        raw_res = active_cli.invoke_file(
+            session_id,
+            EXPORT_MFG_SCRIPT,
+            args={
+                "action": "run",
+                "boardName": board_name,
+                "filePrefix": file_prefix,
+                "allowDrcErrors": bool(allow_drc_errors),
+                "include3d": bool(include_3d),
+                "includeIbom": bool(include_ibom),
+                "includePdf": bool(include_pdf),
+            },
+            timeout_ms=180000,
+        )
+        if not isinstance(raw_res, dict):
+            raise RuntimeError(f"export_manufacturing.js returned unexpected payload: {type(raw_res)}")
+
+        decoded_files: dict[str, bytes] = {}
+        for key, payload in (raw_res.get("files") or {}).items():
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("chunked") and int(payload.get("totalChunks") or 0) > 0:
+                parts: list[str] = []
+                total_chunks = int(payload["totalChunks"])
+                for idx in range(total_chunks):
+                    ch = active_cli.invoke_file(
+                        session_id,
+                        EXPORT_MFG_SCRIPT,
+                        args={"action": "read_chunk", "key": key, "chunkIndex": idx},
+                        timeout_ms=60000,
+                    )
+                    if isinstance(ch, dict) and ch.get("chunk"):
+                        parts.append(str(ch["chunk"]))
+                full_b64 = "".join(parts)
+                if full_b64:
+                    decoded_files[key] = base64.b64decode(full_b64)
+            elif payload.get("b64"):
+                decoded_files[key] = base64.b64decode(payload["b64"])
+        return raw_res, decoded_files
+
+    if ref.kind == "cloud" and ref.cloud_uuid:
+        if mode != "ONLINE":
+            raise EdaCliError(
+                f"Exporting cloud project '{resolved}' requires ONLINE mode (current mode: '{mode}').",
+                code="CLOUD_REQUIRES_ONLINE_MODE",
+            )
+        prefix = sanitize_cloud_project_slug(ref.cloud_uuid[:12], default_prefix="zhibu")
+        with active_cli.open_cloud_project(ref.cloud_uuid, headless=True) as cs:
+            raw, decoded_files = _run_export_in_session(
+                cs.session.session_id,
+                sanitize_cloud_project_slug(cs.friendly_name or prefix),
+            )
+    elif ref.kind == "eprj3" and ref.path is not None:
+        if mode == "ONLINE":
+            raise EdaCliError(
+                "JLCEDA Pro is in ONLINE mode. Opening a local `.eprj3` via CLI would downgrade the bridge "
+                "to HALF_OFFLINE. Export directly from `cloud:<uuid>` instead.",
+                code="EPRJ3_IN_ONLINE_MODE",
+            )
+        with active_cli.open_eprj3(ref.path, headless=True, force_stage_copy=True) as staged:
+            raw, decoded_files = _run_export_in_session(
+                staged.session.session_id,
+                sanitize_cloud_project_slug(ref.path.stem),
+            )
+    else:
+        raise EdaCliError(
+            f"`zhibu-layout export` supports `cloud:<uuid>` or `.eprj3` projects, got: {project_path}",
+            code="UNSUPPORTED_EXPORT_SOURCE",
+        )
+
+    drc = raw.get("drc") or {}
+    drc_state = str(drc.get("state") or "notChecked")
+    drc_count = 0 if drc_state == "passed" else int(drc.get("totalCount") or 0)
+    unrouted = int(raw.get("unroutedRatlines") or 0)
+    drc_gate_passed = drc_state == "passed" and drc_count == 0 and unrouted == 0
+
+    if not drc_gate_passed and not allow_drc_errors:
+        return {
+            "ok": False,
+            "exit_code": 3,
+            "project": str(resolved),
+            "project_name": raw.get("projectName"),
+            "board_name": raw.get("boardName"),
+            "drc_state": drc_state,
+            "drc_error_count": drc_count,
+            "unrouted_ratlines": unrouted,
+            "message": (
+                f"Manufacturing export BLOCKED by DRC=0 safety gate (drc_state={drc_state}, "
+                f"drc_errors={drc_count}, unrouted_ratlines={unrouted}). Fix layout/routing first "
+                "or pass `--allow-drc-errors` for draft inspection."
+            ),
+            "artifacts": {},
+        }
+
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    written: dict[str, str] = {}
+    file_meta: dict[str, dict[str, Any]] = {}
+
+    for key, payload in (raw.get("files") or {}).items():
+        if not isinstance(payload, dict) or key not in decoded_files:
+            continue
+        fname = str(payload.get("fileName") or f"{key}.bin")
+        safe_fname = re.sub(r'[<>:"/\\|?*]', "_", fname)
+        raw_bytes = decoded_files[key]
+        dest = out_root / safe_fname
+        dest.write_bytes(raw_bytes)
+        written[key] = str(dest).replace("\\", "/")
+        file_meta[key] = {
+            "path": written[key],
+            "size_bytes": len(raw_bytes),
+            "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        }
+        # JLCEDA Pro BOM CSV is UTF-16LE tab-delimited; also emit a clean UTF-8 CSV copy for tools/Excel/Git
+        if key == "bom" and safe_fname.lower().endswith(".csv"):
+            try:
+                decoded = raw_bytes.decode("utf-16")
+                utf8_dest = out_root / (dest.stem + "_utf8.csv")
+                utf8_dest.write_text(decoded, encoding="utf-8")
+                written["bom_utf8"] = str(utf8_dest).replace("\\", "/")
+                file_meta["bom_utf8"] = {
+                    "path": written["bom_utf8"],
+                    "size_bytes": utf8_dest.stat().st_size,
+                    "sha256": hashlib.sha256(utf8_dest.read_bytes()).hexdigest(),
+                }
+            except UnicodeDecodeError:
+                pass
+
+    manifest = {
+        "schema_version": "1.0",
+        "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+        "cli_version": cli_version,
+        "source_project": str(resolved),
+        "project_name": raw.get("projectName"),
+        "board_name": raw.get("boardName"),
+        "drc_gate_passed": drc_gate_passed,
+        "drc_state": drc_state,
+        "drc_error_count": drc_count,
+        "unrouted_ratlines": unrouted,
+        "allow_drc_errors": allow_drc_errors,
+        "files": file_meta,
+        "order_urls": raw.get("orderUrls") or {},
+        "warnings": raw.get("errors") or [],
+    }
+    manifest_path = out_root / "mfg_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    written["manifest"] = str(manifest_path).replace("\\", "/")
+
+    return {
+        "ok": True,
+        "exit_code": 0,
+        "project": str(resolved),
+        "project_name": raw.get("projectName"),
+        "board_name": raw.get("boardName"),
+        "drc_state": drc_state,
+        "drc_error_count": drc_count,
+        "unrouted_ratlines": unrouted,
+        "order_urls": raw.get("orderUrls") or {},
+        "warnings": raw.get("errors") or [],
+        "artifacts": written,
+    }
+
+
 def run_build(
     *,
     project_path: str | Path,
@@ -517,6 +838,10 @@ def run_build(
     watch_delay_ms: int = 350,
     save_to_eda_projects: bool = True,
     eda_project_name: str | None = None,
+    save_target: Literal["auto", "cloud", "local"] = "auto",
+    cloud_team: str | None = None,
+    cloud_folder: str | None = None,
+    cloud_in_place: bool = False,
     cli: LcedaCli | None = None,
 ) -> dict[str, Any]:
     """Validate plan, execute Module 4 deterministic build + Module 5 independent fresh-session DRC eval."""
@@ -557,11 +882,12 @@ def run_build(
         shutil.copy2(plan_src, plan_snap)
 
     active_cli = cli or LcedaCli()
+    resolved_project = _resolve_active_project_alias(project_path, active_cli)
     engine = LayoutEngineExecutor(cli=active_cli, profile=profile)
     evaluator = FreshSessionEvaluator(cli=active_cli)
 
     exec_res = engine.execute(
-        project_path=project_path,
+        project_path=resolved_project,
         context=context,
         plan=plan,
         output_project_dir=out_proj_dir,
@@ -572,6 +898,10 @@ def run_build(
         watch_delay_ms=watch_delay_ms,
         save_to_eda_projects=save_to_eda_projects,
         eda_project_name=eda_project_name,
+        save_target=save_target,
+        cloud_team=cloud_team,
+        cloud_folder_uuid=cloud_folder,
+        cloud_in_place=cloud_in_place,
     )
 
     if exec_res.v2_stats:
@@ -598,8 +928,14 @@ def run_build(
 
     preview_path = out_root / "preview.png"
     # Always run independent fresh-session DRC verification in headless mode so visible --keep-open stays undisturbed!
+    eval_target_eprj3 = (
+        exec_res.output_eprj3_file
+        if exec_res.output_eprj3_file is not None
+        else (f"cloud:{exec_res.cloud_project_uuid}" if exec_res.cloud_project_uuid else None)
+    )
     report = evaluator.evaluate(
-        eprj3_path=exec_res.output_eprj3_file,
+        eprj3_path=eval_target_eprj3,
+        cloud_project_uuid=exec_res.cloud_project_uuid,
         run_id=run_id,
         iteration=eff_iter,
         context=context,
@@ -614,8 +950,25 @@ def run_build(
 
     rep_json_path = out_root / "eval_report.json"
     rep_md_path = out_root / "eval_report.md"
+    rep_html_path = out_root / "eval_report.html"
     rep_json_path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
     rep_md_path.write_text(render_eval_markdown(report), encoding="utf-8")
+    rep_html_path.write_text(
+        render_eval_html(report, v2_stats=exec_res.v2_stats, preview_path=preview_path),
+        encoding="utf-8",
+    )
+
+    # Cloud lock-safe --keep-open: reopen the verified Cloud board visibly AFTER fresh-session DRC eval!
+    if exec_res.cloud_project_uuid and keep_open and not headless:
+        try:
+            reopened_sess = active_cli.reopen_cloud_project_visible(
+                exec_res.cloud_project_uuid,
+                board_name=context.project.board_name,
+            )
+            if isinstance(exec_res.v2_stats.get("liveWatch"), dict):
+                exec_res.v2_stats["liveWatch"]["liveSessionId"] = reopened_sess.session_id
+        except Exception as exc:
+            exec_res.warnings.append(f"Visible cloud reopen warning: {exc}")
 
     total_wall_sec = round(time.perf_counter() - t_total, 3)
     m = report.metrics
@@ -671,14 +1024,27 @@ def run_build(
         "feedback_for_next_iter": report.feedback_for_next_iter,
         "warnings": exec_res.warnings,
         "artifacts": {
-            "output_eprj3": str(exec_res.output_eprj3_file.resolve()).replace("\\", "/"),
+            "output_eprj3": (
+                str(exec_res.output_eprj3_file.resolve()).replace("\\", "/")
+                if exec_res.output_eprj3_file is not None
+                else None
+            ),
+            "output_epro2": (
+                str(exec_res.output_epro2_file.resolve()).replace("\\", "/")
+                if exec_res.output_epro2_file is not None
+                else None
+            ),
             "eda_project_eprj3": (
                 str(exec_res.eda_project_eprj3.resolve()).replace("\\", "/")
                 if exec_res.eda_project_eprj3 is not None
                 else None
             ),
+            "cloud_project_uuid": exec_res.cloud_project_uuid,
+            "cloud_project_name": exec_res.cloud_project_name,
+            "cloud_project_ref": f"cloud:{exec_res.cloud_project_uuid}" if exec_res.cloud_project_uuid else None,
             "eval_report_json": str(rep_json_path.resolve()).replace("\\", "/"),
             "eval_report_md": str(rep_md_path.resolve()).replace("\\", "/"),
+            "eval_report_html": str(rep_html_path.resolve()).replace("\\", "/"),
             "preview_png": str(preview_path.resolve()).replace("\\", "/") if preview_path.is_file() else None,
             "benchmark_csv": str(csv_target.resolve()).replace("\\", "/"),
         },
@@ -701,8 +1067,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--profile", default=None, help="Read a specific engineering_profile.yaml instead of default")
     p_prof.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
-    p_prep = sub.add_parser("prepare", help="Parse .eprj3 + run 3-tier traceable knowledge funnel -> compact summary")
-    p_prep.add_argument("--project", required=True, help="Input .eprj3 file or project folder")
+    p_prep = sub.add_parser("prepare", help="Parse .eprj3 / .epro2 / cloud:<uuid> + run 3-tier knowledge funnel -> compact summary")
+    p_prep.add_argument("--project", required=True, help="Input .eprj3 path, .epro2 file, or cloud:<uuid>")
     p_prep.add_argument("--out-dir", required=True, help="Output directory for context, constraints, and prepare_summary")
     p_prep.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
     p_prep.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
@@ -715,7 +1081,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
     p_bld = sub.add_parser("build", help="Deterministic legalize + EDA writeback + route + pour + fresh-session DRC eval")
-    p_bld.add_argument("--project", required=True, help="Input .eprj3 file or project folder")
+    p_bld.add_argument("--project", required=True, help="Input .eprj3 path, .epro2 file, or cloud:<uuid>")
     p_bld.add_argument("--context", required=True, help="Path to board_context.json")
     p_bld.add_argument("--constraints", required=True, help="Path to layout_constraints.json")
     p_bld.add_argument("--plan", required=True, help="Path to validated layout_plan.json")
@@ -741,9 +1107,59 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bld.add_argument(
         "--eda-project-name",
         default=None,
-        help="Optional project folder name under JLCEDA Pro APP_PROJECT_DIR (defaults to zhibu-<project_name>)",
+        help="Optional project name (cloud friendlyName in ONLINE mode, or folder name under APP_PROJECT_DIR in local mode)",
+    )
+    p_bld.add_argument(
+        "--save-target",
+        choices=["auto", "cloud", "local"],
+        default="auto",
+        help="Where to build & persist the review project: auto (JLCEDA Cloud when ONLINE, local APP_PROJECT_DIR otherwise), cloud, or local",
+    )
+    p_bld.add_argument(
+        "--cloud-team",
+        default=None,
+        help="Optional JLCEDA Cloud team name or UUID (defaults to Personal)",
+    )
+    p_bld.add_argument(
+        "--cloud-folder",
+        default=None,
+        help="Optional JLCEDA Cloud folder UUID (defaults to team root)",
+    )
+    p_bld.add_argument(
+        "--in-place",
+        action="store_true",
+        help="With `cloud:<uuid>` input, modify that cloud project in place instead of cloning a new review project",
     )
     p_bld.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_cld = sub.add_parser("cloud", help="List or import projects in JLCEDA Cloud (requires ONLINE mode)")
+    cld_sub = p_cld.add_subparsers(dest="cloud_action", required=True)
+    p_cl_list = cld_sub.add_parser("list", help="List JLCEDA Cloud teams and projects (returns cloud:<uuid> refs)")
+    p_cl_list.add_argument("--team", default=None, help="Filter by cloud team name or UUID (defaults to Personal)")
+    p_cl_list.add_argument("--limit", type=int, default=50, help="Max projects to list (default: 50)")
+    p_cl_list.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_cl_imp = cld_sub.add_parser("import", help="Import a local .epro2/.epro or .eprj3 project into JLCEDA Cloud")
+    p_cl_imp.add_argument("--file", required=True, help="Local .epro2/.epro archive or .eprj3 project folder/manifest")
+    p_cl_imp.add_argument("--name", default=None, help="Friendly project name in JLCEDA Cloud")
+    p_cl_imp.add_argument("--project-slug", default=None, help="Optional ASCII project slug [a-zA-Z0-9-]")
+    p_cl_imp.add_argument("--description", default="", help="Optional project description")
+    p_cl_imp.add_argument("--team", default=None, help="Target cloud team name or UUID (defaults to Personal)")
+    p_cl_imp.add_argument("--folder", default=None, help="Target cloud folder UUID")
+    p_cl_imp.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_cl_act = cld_sub.add_parser("active", help="Inspect the active project currently open in JLCEDA Pro user window (read-only)")
+    p_cl_act.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_exp = sub.add_parser("export", help="DRC=0-gated JLCPCB production package export (Gerber, BOM, CPL, 3D STEP, iBOM, PDF)")
+    p_exp.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `.eprj3` path, or `active`")
+    p_exp.add_argument("--out-dir", required=True, help="Output directory for Gerber/BOM/CPL/STEP/iBOM/PDF package")
+    p_exp.add_argument("--board-name", default=None, help="Optional board name if project has multiple boards")
+    p_exp.add_argument("--no-3d", action="store_false", dest="include_3d", default=True, help="Skip 3D STEP model export")
+    p_exp.add_argument("--no-ibom", action="store_false", dest="include_ibom", default=True, help="Skip interactive HTML BOM export")
+    p_exp.add_argument("--no-pdf", action="store_false", dest="include_pdf", default=True, help="Skip assembly PDF export")
+    p_exp.add_argument("--allow-drc-errors", action="store_true", help="Bypass DRC=0 safety gate for draft inspection")
+    p_exp.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
     return parser
 
@@ -832,6 +1248,83 @@ def main(argv: list[str] | None = None) -> int:
                     idx += 1
         return int(res["exit_code"])
 
+    if args.command == "cloud":
+        if args.cloud_action == "list":
+            res = run_cloud_list(team_hint=args.team, limit=args.limit)
+            if args.as_json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                team_label = ", ".join(t["name"] for t in res["teams"]) or "Personal"
+                tbl = Table(title=f"JLCEDA Cloud Projects — {team_label} ({len(res['projects'])})")
+                tbl.add_column("Friendly Name", style="cyan")
+                tbl.add_column("Cloud Ref", style="bold", no_wrap=True, overflow="fold")
+                for p in res["projects"]:
+                    tbl.add_row(p["friendly_name"], p["ref"])
+                console.print(tbl)
+            return 0
+        if args.cloud_action == "active":
+            res = run_cloud_active()
+            if args.as_json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                if not res["ok"]:
+                    console.print(f"[yellow]{res['message']}[/yellow]")
+                else:
+                    act = res["active"]
+                    console.print(
+                        f"[bold green]Active Project[/bold green]: {act['friendly_name']} "
+                        f"([bold]{act['ref']}[/bold], online={act['is_online_mode']}, "
+                        f"board={act['board_name']}, pcbs={act['pcb_count']})"
+                    )
+                    console.print(f"  Next: {res['suggested_prepare_cmd']}")
+            return int(res["exit_code"])
+        if args.cloud_action == "import":
+            res = run_cloud_import(
+                source_path=args.file,
+                friendly_name=args.name,
+                project_name=args.project_slug,
+                description=args.description,
+                team_hint=args.team,
+                folder_uuid=args.folder,
+            )
+            if args.as_json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                console.print(
+                    f"[bold green]Imported to JLCEDA Cloud[/bold green]: "
+                    f"{res['friendly_name']} ({res['ref']})"
+                )
+            return 0
+
+    if args.command == "export":
+        res = run_export_manufacturing(
+            project_path=args.project,
+            out_dir=args.out_dir,
+            board_name=args.board_name,
+            include_3d=args.include_3d,
+            include_ibom=args.include_ibom,
+            include_pdf=args.include_pdf,
+            allow_drc_errors=args.allow_drc_errors,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            if not res["ok"]:
+                console.print(f"[bold red]EXPORT BLOCKED[/bold red]: {res.get('message')}")
+            else:
+                tbl = Table(title=f"JLCPCB Production Package ({res['project_name']})")
+                tbl.add_column("Artifact", style="cyan")
+                tbl.add_column("Path", style="bold")
+                tbl.add_row("Fresh DRC / Unrouted", f"{res['drc_error_count']} ({res['drc_state']}) / {res['unrouted_ratlines']}")
+                for k, v in res["artifacts"].items():
+                    tbl.add_row(k, str(v))
+                for k, v in (res.get("order_urls") or {}).items():
+                    tbl.add_row(k, str(v))
+                console.print(tbl)
+                for w in res.get("warnings") or []:
+                    console.print(f"  [yellow]WARN:[/yellow] {w}")
+        return int(res["exit_code"])
+
     if args.command == "build":
         res = run_build(
             project_path=args.project,
@@ -853,6 +1346,10 @@ def main(argv: list[str] | None = None) -> int:
             watch_delay_ms=args.watch_delay_ms,
             save_to_eda_projects=args.save_to_eda,
             eda_project_name=args.eda_project_name,
+            save_target=args.save_target,
+            cloud_team=args.cloud_team,
+            cloud_folder=args.cloud_folder,
+            cloud_in_place=args.in_place,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -875,11 +1372,20 @@ def main(argv: list[str] | None = None) -> int:
                     tbl.add_row("Diff Pair Max Skew", f"{res['diff_pair_max_skew_mm']:.3f} mm")
                 tbl.add_row("Constraint Compliance", f"{res['constraint_compliance_rate']*100:.1f}%")
                 tbl.add_row("Engine / Wall Latency", f"{res['engine_latency_sec']}s / {res['total_latency_sec']}s")
-                tbl.add_row("Output .eprj3", str(res["artifacts"]["output_eprj3"]))
+                if res["artifacts"].get("cloud_project_ref"):
+                    tbl.add_row(
+                        "JLCEDA Cloud Project",
+                        f"{res['artifacts'].get('cloud_project_name') or ''} ({res['artifacts']['cloud_project_ref']})",
+                    )
+                if res["artifacts"].get("output_epro2"):
+                    tbl.add_row("Output .epro2", str(res["artifacts"]["output_epro2"]))
+                if res["artifacts"].get("output_eprj3"):
+                    tbl.add_row("Output .eprj3", str(res["artifacts"]["output_eprj3"]))
                 if res["artifacts"].get("eda_project_eprj3"):
-                    tbl.add_row("JLCEDA Project", str(res["artifacts"]["eda_project_eprj3"]))
+                    tbl.add_row("JLCEDA Local Project", str(res["artifacts"]["eda_project_eprj3"]))
                 tbl.add_row("Preview PNG", str(res["artifacts"]["preview_png"]))
-                tbl.add_row("Eval Report", str(res["artifacts"]["eval_report_md"]))
+                tbl.add_row("Eval Report MD", str(res["artifacts"]["eval_report_md"]))
+                tbl.add_row("Eval Report HTML", str(res["artifacts"]["eval_report_html"]))
                 console.print(tbl)
                 for fb in res["feedback_for_next_iter"]:
                     console.print(f"  [yellow]Feedback:[/yellow] {fb}")

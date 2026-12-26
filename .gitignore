@@ -19,6 +19,7 @@ build/
 
 # Runtime artifacts & temp workspaces
 runs/
+out/
 tmp/
 *.log
 .DS_Store

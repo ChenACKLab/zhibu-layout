@@ -66,3 +66,15 @@
   2. **45° 倒角正交电源铜皮 + 丝印美学升级**：新增正交电源铜皮构造器、排针全排统一旋转角、LED 功能丝印（`PWR`/`TX`/`RX`/`USR`）以及高密度板实时螺旋丝印避让兜底；
   3. **真实开源工程适配与 4 层板外层 `ULTRA_FAST` 架构**：扩展 `board_parser.py` / `power_calc.py` / `v2_geometry.py` / `executor.py` 支持多脚 `H*` 排针、`U*` 端子/XH/TVS/MOS、`IN+`/`OUT+`/`VM` 电源网、显式开关节点 `SW`/电机相线 IPC-2152 载流、SOIC-8EP 内置散热过孔 `INNER_2` + 底面 `NO_WIRES` 隔离窗，以及 4 层高密度板外层 `[1, 2]` `ULTRA_FAST` 15× 提速；
   4. **新增 2 个立创开源广场真实工程实测全过 + 嘉立创实况可视化演示**：构建并通过 `case_5_oshw_mp1584_buck`（19 器件 2L 3A 开关降压，`31.43s` / 脚本 `16.71s`，`DRC=0`）与 `case_6_oshw_tb6612_motor`（41 器件 4L 电机驱动+双稳压，`75.71s`，`DRC=0`，`70/70` 丝印 `0` 冲突），并实测 `--visible --keep-open --watch-delay-ms` 在独立嘉立创窗口实时演示完整画板过程且不干扰用户既有窗口；**`72/72` 单元测试全绿**，**6/6 真实工程独立重开会话原生 `DRC=0`**。
+- **2026-12-26（V2-M3 & V2-M4 — 原生全在线嘉立创云端闭环 + 真实非对称封装外壳 + 多候选确定性寻优）**：
+  1. **原生全在线（`ONLINE`）嘉立创云端模式**（`src/bridge/lceda_cli.py` + `src/parser/` + `src/engine/` + `src/evaluator/` + `src/cli.py`）：
+     - 新增 `cloud:<uuid>` / `active` / `.epro2` 原生云端支持与 `zhibu-layout cloud list | active | import` 子命令；
+     - 新增 `ONLINE` 桥接防降级硬护栏（禁止在 `ONLINE` 模式下打开本地 `.eprj3` 路径，避免触发嘉立创 V4.1.x 桥接静默降级至 `HALF_OFFLINE`）；
+     - 实现单会话云端导入/克隆（`copyProject` + `getProjectFileByProjectUuid → importProjectByProjectFile` 无盘回退）、锁安全 `--visible --keep-open` 闭环（画完存云关闭释放云端编辑锁 → 独立新会话云端 `DRC=0` 复检 → 复检通过后自动重开可见审查窗口）以及自包含交互式 HTML 工程审查报告 `eval_report.html`；
+     - 全部 6 块已验证基准板与开源板已成功存入嘉立创云端 `Personal` 空间且 6/6 云端复检 `DRC=0`；
+  2. **V2-M4 画板质量核心突破（真实物理外壳 + 多候选确定性寻优）**：
+     - 直接调用 `getFootprintFileByFootprintUuid` 解析每个封装 `.elib`/`.elibu` 的 **Layer 48 (`COMPONENT_SHAPE`) + 丝印 + 焊盘**真实非对称本地包围盒（`ComponentInfo.body_bounds_local_mm`），彻底消除接插件胶壳与电感外壳互压/探出板边问题；
+     - 边沿非对称器件（如弯插 `XH2.54-6PWZ`、侧拨开关 `SW-TH_SS-12D11L5`）自动将插口/拨杆朝向板外且严格齐平于板内 `0.6 mm`；评估器同步改用旋转后真实外缘测距；
+     - 2L/4L+ 通用散热焊盘（SOIC-8EP / QFN-EP）背面 `NO_WIRES` 保护彻底消除 2L `MP1584EN` 底层走线撞散热过孔 DRC；修复 H 桥 `AIN1`/`AIN2` 误判为 `ANALOG` 问题；
+     - 升级 `DeterministicLegalizer` 为纯浮点内循环快路径（41 器件提速 4.5×）+ 6 候选确定性多起点寻优（按零重叠 + 加权 HPWL + 飞线交叉数 + 去耦距离择优）；
+  3. **纯 `ONLINE` 云端终验结果**：**`99/99` 单元测试全绿（`5.91s`）**；全程保持 `mode=ONLINE` 实测通过云端新建 **`智布-全在线实测-MP1584-V2`**（`45.54s`、`DRC=0`、`0` 未布通、`100%` 约束遵从、`0/27` 丝印）与 41 器件 4 层板 **`智布-Case6-V2M4精修版`**（`DRC=0`、`0/115` 未布通、总走线由 `1546.93 mm` 压降至 **`1264.05 mm` [-18.3%]**、全部 8 个边沿接插件/开关外壳实测统一齐平 **`0.6 mm`** 零探出零互压、去耦地孔最大 **`1.39 mm`**、`0/68` 丝印碰撞）。

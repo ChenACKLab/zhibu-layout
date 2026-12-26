@@ -176,6 +176,10 @@ class ComponentInfo(BaseModel):
     layer: Literal["TOP", "BOTTOM"]
     current_pose: PoseMm
     body_size_mm: SizeMm
+    body_bounds_local_mm: tuple[float, float, float, float] | None = Field(
+        default=None,
+        description="Unrotated component-local physical housing bounds (min_x, min_y, max_x, max_y) in mm",
+    )
     pins: list[PinInfo] = Field(default_factory=list)
     category_hint: ComponentCategory = "OTHER"
     is_edge_candidate: bool = False

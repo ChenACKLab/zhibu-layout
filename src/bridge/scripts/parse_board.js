@@ -147,9 +147,17 @@ for (const comp of rawComponents) {
   }
 
   let footprintVal = '';
+  let footprintUuid = null;
+  let footprintLibUuid = null;
   try {
     const fp = comp.getState_Footprint ? comp.getState_Footprint() : null;
-    footprintVal = typeof fp === 'string' ? fp : (fp && (fp.name || fp.uuid)) ? String(fp.name || fp.uuid) : '';
+    if (typeof fp === 'string') {
+      footprintVal = fp;
+    } else if (fp) {
+      footprintVal = String(fp.name || fp.uuid || '');
+      footprintUuid = fp.uuid || fp.footprintUuid || null;
+      footprintLibUuid = fp.libraryUuid || project.uuid || null;
+    }
   } catch (_) {}
 
   let otherProps = {};
@@ -166,6 +174,8 @@ for (const comp of rawComponents) {
     manufacturer: comp.getState_Manufacturer ? (comp.getState_Manufacturer() || null) : null,
     manufacturerId: comp.getState_ManufacturerId ? (comp.getState_ManufacturerId() || null) : null,
     footprint: footprintVal,
+    footprintUuid,
+    footprintLibUuid,
     layer: comp.getState_Layer ? comp.getState_Layer() : 1,
     x: comp.getState_X ? comp.getState_X() : 0,
     y: comp.getState_Y ? comp.getState_Y() : 0,
@@ -175,6 +185,33 @@ for (const comp of rawComponents) {
     pins,
   });
 }
+
+// 5.5 Fetch unique footprint `.elib` files to extract true asymmetric Layer-48/silkscreen courtyards
+const footprintFiles = {};
+try {
+  if (eda.sys_FileManager && typeof eda.sys_FileManager.getFootprintFileByFootprintUuid === 'function') {
+    const seenFp = new Map();
+    for (const c of components) {
+      if (c.footprintUuid && !seenFp.has(c.footprintUuid)) {
+        seenFp.set(c.footprintUuid, c.footprintLibUuid || project.uuid);
+      }
+    }
+    for (const [fpUuid, libUuid] of seenFp.entries()) {
+      try {
+        const f = await eda.sys_FileManager.getFootprintFileByFootprintUuid(fpUuid, libUuid);
+        if (f) {
+          const b64 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+            reader.onerror = () => reject(new Error('FileReader failed'));
+            reader.readAsDataURL(f);
+          });
+          if (b64) footprintFiles[fpUuid] = b64;
+        }
+      } catch (_) {}
+    }
+  }
+} catch (_) {}
 
 // 6. Standalone pads (detect mounting holes not owned by any component)
 const standalonePads = [];
@@ -248,6 +285,7 @@ return {
   outlineLines,
   keepoutRegions,
   components,
+  footprintFiles,
   standalonePads,
   schematicComponents,
 };

@@ -689,6 +689,45 @@ def build_v2_geometry_bundle(
                 else:
                     mixed_shell_exclusions.append(shapely_box(x_lo, max(smd_ys) + 0.15, x_hi, max(tht_ys) + 3.0))
 
+    # ---------------- 2.5 Exposed-Pad (EP) Opposite-Layer NO_WIRES Guard (ALL 2L & 4L+ boards!) ----------------
+    # Protect footprint-embedded thermal vias inside GND exposed pads (e.g. MP1584EN / RT8289GSP SOIC-8EP,
+    # QFN-EP) so opposite-layer signal traces never collide with embedded thermal vias, while preserving full
+    # unbroken GND thermal heatsink copper pour on the opposite side!
+    for c_ep in context.components:
+        if c_ep.category_hint not in {"POWER_IC", "MCU", "IC", "USB_BRIDGE"} or c_ep.designator not in legalized.placements:
+            continue
+        ep_pads = [
+            p
+            for p in c_ep.pins
+            if p.net
+            and p.net.upper() == "GND"
+            and (
+                p.pad_number.upper() in {"9", "EP", "PAD", "EPAD", "GND_EP"}
+                or (p.pad_width_mm and p.pad_height_mm and p.pad_width_mm >= 2.0 and p.pad_height_mm >= 2.0)
+            )
+        ]
+        if not ep_pads:
+            continue
+        ep_pl = legalized.placements[c_ep.designator]
+        opp_layer_id = 2 if ep_pl.layer == "TOP" else 1
+        ep_p = next((p for p in ep_pads if p.pad_number in ep_pl.pin_world_coords), None)
+        if ep_p is not None:
+            ex, ey = ep_pl.pin_world_coords[ep_p.pad_number]
+            ew = max(ep_p.pad_width_mm or 2.5, 2.2) * 0.5 + 0.45
+            eh = max(ep_p.pad_height_mm or 2.5, 2.2) * 0.5 + 0.45
+            ep_back_ko = shapely_box(ex - ew, ey - eh, ex + ew, ey + eh).intersection(safe_pour_board)
+        else:
+            ep_back_ko = ep_pl.body_polygon.buffer(0.15, join_style="mitre").intersection(safe_pour_board)
+        if isinstance(ep_back_ko, Polygon) and not ep_back_ko.is_empty:
+            bundle.crystal_keepouts.append(
+                KeepoutZoneSpec(
+                    name=f"_ZP_EP_BACK_NOWIRES_{c_ep.designator}",
+                    layer_id=opp_layer_id,
+                    rule_types=[5],  # NO_WIRES on opposite outer layer (allows GND heatsink pour!)
+                    polygon_mm=_poly_to_coords(ep_back_ko),
+                )
+            )
+
     next_priority = 1
     for pspec in power_plans:
         if pspec.delivery_mode == "LOCAL_COPPER_POUR":
@@ -773,37 +812,6 @@ def build_v2_geometry_bundle(
                                 layer_id=16,
                                 rule_types=[7],  # NO_POURS on INNER_2
                                 polygon_mm=_poly_to_coords(ep_ko),
-                            )
-                        )
-                    # Also guard opposite outer layer strictly over the GND exposed thermal pad (not full IC body)
-                    # against traces crossing footprint-embedded EP thermal vias
-                    opp_layer_id = 2 if ep_pl.layer == "TOP" else 1
-                    ep_pads = [
-                        p
-                        for p in c_ep.pins
-                        if p.net
-                        and p.net.upper() == "GND"
-                        and (
-                            p.pad_number.upper() in {"9", "EP", "PAD", "EPAD", "GND_EP"}
-                            or (p.pad_width_mm and p.pad_height_mm and p.pad_width_mm >= 2.0 and p.pad_height_mm >= 2.0)
-                        )
-                        and p.pad_number in ep_pl.pin_world_coords
-                    ]
-                    if ep_pads:
-                        ep_p = ep_pads[0]
-                        ex, ey = ep_pl.pin_world_coords[ep_p.pad_number]
-                        ew = max(ep_p.pad_width_mm or 2.5, 2.2) * 0.5 + 0.35
-                        eh = max(ep_p.pad_height_mm or 2.5, 2.2) * 0.5 + 0.35
-                        ep_back_ko = shapely_box(ex - ew, ey - eh, ex + ew, ey + eh).intersection(safe_pour_board)
-                    else:
-                        ep_back_ko = ep_pl.body_polygon.buffer(0.15, join_style="mitre").intersection(safe_pour_board)
-                    if isinstance(ep_back_ko, Polygon) and not ep_back_ko.is_empty:
-                        bundle.crystal_keepouts.append(
-                            KeepoutZoneSpec(
-                                name=f"_ZP_EP_BACK_NOWIRES_{c_ep.designator}",
-                                layer_id=opp_layer_id,
-                                rule_types=[5],  # NO_WIRES on opposite outer layer
-                                polygon_mm=_poly_to_coords(ep_back_ko),
                             )
                         )
             if isinstance(inner_poly, Polygon) and not inner_poly.is_empty:

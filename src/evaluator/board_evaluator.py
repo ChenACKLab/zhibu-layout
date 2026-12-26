@@ -11,7 +11,12 @@ from typing import Any
 
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 
-from src.bridge.lceda_cli import LcedaCli, resolve_eprj3_entry
+from src.bridge.lceda_cli import (
+    LcedaCli,
+    extract_cloud_uuid,
+    is_cloud_project_ref,
+    resolve_eprj3_entry,
+)
 from src.bridge.units import mil_to_mm, point_mil_to_mm
 from src.engine.power_calc import compute_ipc_trace_width_mm, compute_power_net_plans
 from src.engine.silkscreen import silkscreen_box_polygon
@@ -72,6 +77,42 @@ def _distance_to_edge_mm(x_mm: float, y_mm: float, edge: str, context: BoardCont
     if edge == "SOUTH":
         return abs(y_mm - bx.min_y)
     return abs(bx.max_y - y_mm)
+
+
+def _component_edge_distance_mm(
+    comp_raw: dict[str, Any],
+    ctx_comp: Any,
+    edge: str,
+    context: BoardContext,
+) -> float:
+    """Measure distance from a component's true rotated outer housing edge to the locked board edge.
+
+    Falls back to component origin `(x, y)` when `body_bounds_local_mm` is not populated.
+    """
+    x_mm, y_mm = point_mil_to_mm(comp_raw.get("x", 0.0), comp_raw.get("y", 0.0))
+    bounds = getattr(ctx_comp, "body_bounds_local_mm", None) if ctx_comp is not None else None
+    if bounds is not None and len(bounds) == 4:
+        bminx, bminy, bmaxx, bmaxy = bounds
+        rot = float(comp_raw.get("rotation", 0.0))
+        rad = math.radians(rot)
+        ca, sa = math.cos(rad), math.sin(rad)
+        corners = [
+            (bminx, bminy),
+            (bmaxx, bminy),
+            (bmaxx, bmaxy),
+            (bminx, bmaxy),
+        ]
+        xs = [x_mm + cx * ca - cy * sa for cx, cy in corners]
+        ys = [y_mm + cx * sa + cy * ca for cx, cy in corners]
+        bx = context.board.bbox_mm
+        if edge == "WEST":
+            return max(0.0, min(xs) - bx.min_x)
+        if edge == "EAST":
+            return max(0.0, bx.max_x - max(xs))
+        if edge == "SOUTH":
+            return max(0.0, min(ys) - bx.min_y)
+        return max(0.0, bx.max_y - max(ys))
+    return _distance_to_edge_mm(x_mm, y_mm, edge, context)
 
 
 def _pad_polygon_mm(pin_raw: dict[str, Any]) -> Polygon:
@@ -483,6 +524,7 @@ def build_eval_report_from_raw(
     initial_ratlines: int,
     screenshot_path: Path | None = None,
     profile: EngineeringProfile | None = None,
+    cloud_project_uuid: str | None = None,
 ) -> EvalReport:
     """Compute objective quantitative metrics and constraint compliance from fresh-session EDA raw output."""
     eff_profile = profile or load_engineering_profile()
@@ -640,8 +682,7 @@ def build_eval_report_from_raw(
                     all_ok = False
                     details.append(f"{des} 未锁边或缺失")
                     continue
-                x_mm, y_mm = point_mil_to_mm(comp_raw["x"], comp_raw["y"])
-                dist_edge = round(_distance_to_edge_mm(x_mm, y_mm, el.edge, context), 2)
+                dist_edge = round(_component_edge_distance_mm(comp_raw, ctx_by_des.get(des), el.edge, context), 2)
                 worst_inset = max(worst_inset, dist_edge)
                 if dist_edge > edge_thresh + 3.0:
                     all_ok = False
@@ -985,12 +1026,19 @@ def build_eval_report_from_raw(
 
     overall_pass = drc_zero_pass and routing_complete_pass and constraints_pass and physical_dfm_pass
 
+    eff_cloud_uuid = cloud_project_uuid or extract_cloud_uuid(eprj3_path)
+    if is_cloud_project_ref(eprj3_path):
+        norm_verif_path = str(eprj3_path).strip()
+    else:
+        norm_verif_path = str(Path(eprj3_path).resolve()).replace("\\", "/")
+
     return EvalReport(
         schema_version="1.0",
         run_id=run_id,
         iteration=iteration,
         verification_session=VerificationSession(
-            eprj3_path=str(Path(eprj3_path).resolve()).replace("\\", "/"),
+            eprj3_path=norm_verif_path,
+            cloud_project_uuid=eff_cloud_uuid,
             reopened_in_fresh_session=True,
             session_id=session_id,
             verified_at=datetime.now(timezone.utc),
@@ -1042,7 +1090,8 @@ class FreshSessionEvaluator:
     def evaluate(
         self,
         *,
-        eprj3_path: str | Path,
+        eprj3_path: str | Path | None = None,
+        cloud_project_uuid: str | None = None,
         run_id: str,
         iteration: int,
         context: BoardContext,
@@ -1054,21 +1103,41 @@ class FreshSessionEvaluator:
         profile: EngineeringProfile | None = None,
         headless: bool = True,
     ) -> EvalReport:
-        _, eprj3_file = resolve_eprj3_entry(eprj3_path)
+        eff_cloud_uuid = cloud_project_uuid or (
+            extract_cloud_uuid(eprj3_path) if eprj3_path is not None else None
+        )
         cli_version = self.cli.get_version()
 
-        # Brand-new isolated staged session — guarantees zero in-memory cache contamination
-        with self.cli.open_eprj3(eprj3_file, headless=headless, force_stage_copy=True) as staged:
-            session_id = staged.session.session_id
-            raw = self.cli.invoke_file(
-                session_id,
-                EVAL_SCRIPT,
-                args={
-                    "boardName": context.project.board_name,
-                    "captureScreenshot": screenshot_out_path is not None,
-                },
-                timeout_ms=90000,
-            )
+        # Brand-new isolated session — guarantees zero in-memory cache contamination
+        if eff_cloud_uuid:
+            with self.cli.open_cloud_project(eff_cloud_uuid, headless=headless) as cs:
+                session_id = cs.session.session_id
+                raw = self.cli.invoke_file(
+                    session_id,
+                    EVAL_SCRIPT,
+                    args={
+                        "boardName": context.project.board_name,
+                        "captureScreenshot": screenshot_out_path is not None,
+                    },
+                    timeout_ms=90000,
+                )
+            verif_ref: str | Path = f"cloud:{eff_cloud_uuid}"
+        else:
+            if eprj3_path is None:
+                raise ValueError("FreshSessionEvaluator.evaluate requires either eprj3_path or cloud_project_uuid.")
+            _, eprj3_file = resolve_eprj3_entry(eprj3_path)
+            with self.cli.open_eprj3(eprj3_file, headless=headless, force_stage_copy=True) as staged:
+                session_id = staged.session.session_id
+                raw = self.cli.invoke_file(
+                    session_id,
+                    EVAL_SCRIPT,
+                    args={
+                        "boardName": context.project.board_name,
+                        "captureScreenshot": screenshot_out_path is not None,
+                    },
+                    timeout_ms=90000,
+                )
+            verif_ref = eprj3_file
 
         saved_screenshot: Path | None = None
         if screenshot_out_path is not None and raw.get("screenshotBase64"):
@@ -1081,7 +1150,8 @@ class FreshSessionEvaluator:
             raw,
             run_id=run_id,
             iteration=iteration,
-            eprj3_path=eprj3_file,
+            eprj3_path=verif_ref,
+            cloud_project_uuid=eff_cloud_uuid,
             session_id=session_id,
             cli_version=cli_version,
             context=context,
