@@ -62,6 +62,7 @@ class EngineExecutionResult:
     warnings: list[str]
     power_plans: list[PowerNetPlan] = field(default_factory=list)
     v2_stats: dict[str, Any] = field(default_factory=dict)
+    eda_project_eprj3: Path | None = None
 
 
 def _build_pour_polygon_mil(context: BoardContext, inset_mm: float = 0.35) -> list[Any]:
@@ -373,6 +374,8 @@ class LayoutEngineExecutor:
         headless: bool = True,
         keep_open: bool = False,
         watch_delay_ms: int = 350,
+        save_to_eda_projects: bool = True,
+        eda_project_name: str | None = None,
     ) -> EngineExecutionResult:
         t0 = time.perf_counter()
         warnings: list[str] = []
@@ -455,17 +458,22 @@ class LayoutEngineExecutor:
 
         live_session_id: str | None = None
         live_eprj3_path: str | None = None
+        eda_project_eprj3: Path | None = None
+        target_eda_name = eda_project_name or f"zhibu-{context.project.name}"
         with self.cli.open_eprj3(
             src_eprj3,
             write_back_dir=out_dir,
             headless=headless,
             force_stage_copy=True,
             keep_open=bool(keep_open and not headless),
-            live_project_name=f"zhibu-live-{context.project.name}",
+            persist_in_eda_projects=bool(save_to_eda_projects),
+            live_project_name=target_eda_name,
         ) as staged:
+            if save_to_eda_projects or (keep_open and not headless):
+                eda_project_eprj3 = staged.staged_eprj3_file.resolve()
+                live_eprj3_path = str(eda_project_eprj3).replace("\\", "/")
             if keep_open and not headless:
                 live_session_id = staged.session.session_id
-                live_eprj3_path = str(staged.staged_eprj3_file.resolve()).replace("\\", "/")
             res = self.cli.invoke_file(
                 staged.session.session_id,
                 APPLY_ROUTE_SCRIPT,
@@ -588,4 +596,5 @@ class LayoutEngineExecutor:
             warnings=warnings,
             power_plans=power_plans,
             v2_stats=v2_stats,
+            eda_project_eprj3=eda_project_eprj3,
         )

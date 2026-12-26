@@ -148,8 +148,8 @@ zhibu-layout validate-plan --context runs/demo_case1/board_context.json --constr
 # 3. 确定性施工 + 独立新会话重开原生 DRC/飞线/preview.png 复验 + 追加跨客户端横评 CSV
 zhibu-layout build --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --context runs/demo_case1/board_context.json --constraints runs/demo_case1/layout_constraints.json --plan examples/gemini_plans/case1_gemini_plan.json --client antigravity --provider google --model gemini-agent --out-dir runs/demo_case1/iter_1
 
-# 4. 实时可视化实况画板模式（在独立嘉立创 EDA 窗口中分波次实时观看布局/布线/铺铜/丝印过程，结束后保持窗口打开，不干扰现有用户窗口）
-zhibu-layout build --project tests/fixtures/case_5_oshw_mp1584_buck/case_5_oshw_mp1584_buck.eprj3 --context runs/v2_m2c_oshw/case5/board_context.json --constraints runs/v2_m2c_oshw/case5/layout_constraints.json --plan examples/gemini_plans/case5_oshw_mp1584_plan.json --out-dir runs/demo_live --visible --keep-open --watch-delay-ms 450 --fail-on-eval-fail
+# 4. 实时可视化实况画板 + 自动在嘉立创工程目录保存独立审查工程（--save-to-eda 默认开启，可用 --eda-project-name 自定义名称，不干扰现有用户窗口）
+zhibu-layout build --project tests/fixtures/case_5_oshw_mp1584_buck/case_5_oshw_mp1584_buck.eprj3 --context runs/v2_m2c_oshw/case5/board_context.json --constraints runs/v2_m2c_oshw/case5/layout_constraints.json --plan examples/gemini_plans/case5_oshw_mp1584_plan.json --out-dir runs/demo_live --eda-project-name zhibu-case5-oshw-mp1584-buck --visible --keep-open --watch-delay-ms 450 --fail-on-eval-fail
 ```
 
 ### 6. 兼容旧版单命令闭环与云端 API 模式（适合无头 / CI）

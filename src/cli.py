@@ -515,6 +515,8 @@ def run_build(
     headless: bool = True,
     keep_open: bool = False,
     watch_delay_ms: int = 350,
+    save_to_eda_projects: bool = True,
+    eda_project_name: str | None = None,
     cli: LcedaCli | None = None,
 ) -> dict[str, Any]:
     """Validate plan, execute Module 4 deterministic build + Module 5 independent fresh-session DRC eval."""
@@ -568,6 +570,8 @@ def run_build(
         headless=headless,
         keep_open=keep_open,
         watch_delay_ms=watch_delay_ms,
+        save_to_eda_projects=save_to_eda_projects,
+        eda_project_name=eda_project_name,
     )
 
     if exec_res.v2_stats:
@@ -668,6 +672,11 @@ def run_build(
         "warnings": exec_res.warnings,
         "artifacts": {
             "output_eprj3": str(exec_res.output_eprj3_file.resolve()).replace("\\", "/"),
+            "eda_project_eprj3": (
+                str(exec_res.eda_project_eprj3.resolve()).replace("\\", "/")
+                if exec_res.eda_project_eprj3 is not None
+                else None
+            ),
             "eval_report_json": str(rep_json_path.resolve()).replace("\\", "/"),
             "eval_report_md": str(rep_md_path.resolve()).replace("\\", "/"),
             "preview_png": str(preview_path.resolve()).replace("\\", "/") if preview_path.is_file() else None,
@@ -723,6 +732,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bld.add_argument("--visible", action="store_true", help="Show live JLCEDA Pro GUI window and animate layout/routing stages")
     p_bld.add_argument("--keep-open", action="store_true", help="With --visible, keep the finished PCB open in JLCEDA Pro for interactive inspection")
     p_bld.add_argument("--watch-delay-ms", type=int, default=350, help="Pause duration (ms) between visual beats in --visible watch mode (default: 350)")
+    p_bld.add_argument(
+        "--save-to-eda",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Persist a named review project directly in JLCEDA Pro APP_PROJECT_DIR (default: enabled; pass --no-save-to-eda to disable)",
+    )
+    p_bld.add_argument(
+        "--eda-project-name",
+        default=None,
+        help="Optional project folder name under JLCEDA Pro APP_PROJECT_DIR (defaults to zhibu-<project_name>)",
+    )
     p_bld.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
     return parser
@@ -831,6 +851,8 @@ def main(argv: list[str] | None = None) -> int:
             headless=not args.visible,
             keep_open=args.keep_open,
             watch_delay_ms=args.watch_delay_ms,
+            save_to_eda_projects=args.save_to_eda,
+            eda_project_name=args.eda_project_name,
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -854,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
                 tbl.add_row("Constraint Compliance", f"{res['constraint_compliance_rate']*100:.1f}%")
                 tbl.add_row("Engine / Wall Latency", f"{res['engine_latency_sec']}s / {res['total_latency_sec']}s")
                 tbl.add_row("Output .eprj3", str(res["artifacts"]["output_eprj3"]))
+                if res["artifacts"].get("eda_project_eprj3"):
+                    tbl.add_row("JLCEDA Project", str(res["artifacts"]["eda_project_eprj3"]))
                 tbl.add_row("Preview PNG", str(res["artifacts"]["preview_png"]))
                 tbl.add_row("Eval Report", str(res["artifacts"]["eval_report_md"]))
                 console.print(tbl)

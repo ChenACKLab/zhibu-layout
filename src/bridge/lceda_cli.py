@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -412,18 +413,20 @@ class LcedaCli:
         headless: bool = True,
         force_stage_copy: bool = True,
         keep_open: bool = False,
+        persist_in_eda_projects: bool = False,
         live_project_name: str | None = None,
     ) -> Iterator[StagedSession]:
         """Open any `.eprj3` project safely even if it lives outside `APP_PROJECT_DIR`.
 
-        When `keep_open=True` (for live visible GUI demos), stages into a persistent project directory
-        under `<APP_PROJECT_DIR>/<live_project_name>/` so the visible JLCEDA Pro window stays alive
-        pointing to a valid on-disk project after the build finishes, while still syncing back to
-        `write_back_dir`.
+        When `persist_in_eda_projects=True` or `keep_open=True`, creates/updates a named review
+        project directly inside `<APP_PROJECT_DIR>/<live_project_name>/` so the user can open and
+        inspect the finished board directly inside JLCEDA Pro Desktop (while still syncing a copy
+        to `write_back_dir` for build artifacts/reports).
         """
         src_dir, src_eprj3 = resolve_eprj3_entry(project_path)
         roots = discover_allowed_project_roots(edition=self.detection.edition)
-        need_stage = force_stage_copy or keep_open or not is_under_any_root(src_eprj3, roots)
+        persist_named = bool(persist_in_eda_projects or keep_open)
+        need_stage = force_stage_copy or persist_named or not is_under_any_root(src_eprj3, roots)
 
         stage_parent: Path | None = None
         if need_stage:
@@ -433,15 +436,20 @@ class LcedaCli:
                     code="NO_PROJECT_ROOT",
                 )
             stage_root = roots[0]
-            if keep_open:
-                safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", live_project_name or f"zhibu-live-{src_dir.name}")
+            if persist_named:
+                safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", live_project_name or f"zhibu-{src_dir.name}")
                 staged_dir = stage_root / safe_name
                 if staged_dir.exists():
-                    shutil.rmtree(staged_dir, ignore_errors=True)
+                    try:
+                        shutil.rmtree(staged_dir)
+                    except OSError:
+                        # Existing folder may be held open in a live JLCEDA Pro window; pick a clean suffixed name
+                        suffix = datetime.now(timezone.utc).strftime("%H%M%S")
+                        staged_dir = stage_root / f"{safe_name}-{suffix}"
                 staged_dir.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(src_dir, staged_dir)
                 target_eprj3 = staged_dir / src_eprj3.name
-                stage_parent = None  # Persistent live folder: do NOT delete on exit!
+                stage_parent = None  # Persistent JLCEDA review project: keep on disk after exit!
             else:
                 stage_parent = stage_root / f"_zhibu_stage_{uuid.uuid4().hex[:10]}"
                 staged_dir = stage_parent / src_dir.name

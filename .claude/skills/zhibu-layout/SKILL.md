@@ -67,7 +67,7 @@ zhibu-layout build --project "<board.eprj3>" --context "<run_dir>/board_context.
 | `zhibu-layout profile [--show] [--init <path>]` | View default profile or create editable copy | `0` ok |
 | `zhibu-layout prepare --project <p> --out-dir <d>` | Parse `.eprj3` + L1/L2/L3 constraints + compact summary | `0` ok |
 | `zhibu-layout validate-plan --context <c> --constraints <k> --plan <p>` | `< 0.2s` zero-coordinate schema & semantic guardrails | `0` pass, `2` invalid |
-| `zhibu-layout build --project <p> ... --out-dir <d> [--visible --keep-open --watch-delay-ms 450]` | Legalize + writeback + route + pour + fresh-session DRC (add `--visible --keep-open` for live watch mode in JLCEDA Pro GUI) | `0` ran, `2` bad plan, `3` failed (`--fail-on-eval-fail`) |
+| `zhibu-layout build --project <p> ... --out-dir <d> [--visible --keep-open --eda-project-name <name>]` | Legalize + writeback + route + pour + fresh-session DRC; automatically saves a clean named review project in JLCEDA Pro `APP_PROJECT_DIR` by default (`--save-to-eda`, pass `--no-save-to-eda` to disable) and supports `--visible --keep-open` live watch mode | `0` ran, `2` bad plan, `3` failed (`--fail-on-eval-fail`) |
 
 ## Rationalization Table & Red Flags — STOP
 

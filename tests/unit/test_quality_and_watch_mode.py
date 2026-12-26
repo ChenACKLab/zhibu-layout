@@ -154,6 +154,62 @@ def test_cli_build_parser_supports_visible_keep_open_and_watch_delay_flags() -> 
     assert ns.visible is True
     assert ns.keep_open is True
     assert ns.watch_delay_ms == 450
+    assert ns.save_to_eda is True
+    assert ns.eda_project_name is None
+
+    ns2 = parser.parse_args(
+        [
+            "build",
+            "--project", "a.eprj3",
+            "--context", "ctx.json",
+            "--constraints", "c.json",
+            "--plan", "p.json",
+            "--out-dir", "out",
+            "--no-save-to-eda",
+            "--eda-project-name", "zhibu-custom-board",
+        ]
+    )
+    assert ns2.save_to_eda is False
+    assert ns2.eda_project_name == "zhibu-custom-board"
+
+
+def test_open_eprj3_persists_named_review_project_in_eda_root_when_enabled(tmp_path: Path, monkeypatch) -> None:
+    from src.bridge.lceda_cli import LcedaCli, SessionInfo
+    import src.bridge.lceda_cli as lceda_mod
+
+    src_dir = tmp_path / "src_board"
+    src_dir.mkdir()
+    src_eprj3 = src_dir / "src_board.eprj3"
+    src_eprj3.write_text("{}", encoding="utf-8")
+
+    eda_root = tmp_path / "eda_projects"
+    eda_root.mkdir()
+    write_back = tmp_path / "out_copy"
+
+    monkeypatch.setattr(lceda_mod, "discover_allowed_project_roots", lambda edition=None: [eda_root])
+    cli = LcedaCli(executable="lceda-pro")
+    cli.open_session = lambda path, headless=True: SessionInfo(  # type: ignore[method-assign]
+        session_id="s-1", render_id="1", path=str(path), headless=headless
+    )
+    cli.invoke_code = lambda sid, code, **kw: True  # type: ignore[method-assign]
+    cli.close_session = lambda sid, destroy=True: {}  # type: ignore[method-assign]
+
+    with cli.open_eprj3(
+        src_eprj3,
+        write_back_dir=write_back,
+        persist_in_eda_projects=True,
+        live_project_name="zhibu-review-board",
+    ) as st:
+        assert st.staged_project_dir == eda_root / "zhibu-review-board"
+
+    assert (eda_root / "zhibu-review-board" / "src_board.eprj3").is_file()
+    assert (write_back / "src_board.eprj3").is_file()
+
+    # When persist_in_eda_projects=False, temp _zhibu_stage_* folder must be cleaned up on exit
+    with cli.open_eprj3(src_eprj3, persist_in_eda_projects=False) as st2:
+        tmp_stage_parent = st2.staged_project_dir.parent
+        assert tmp_stage_parent.name.startswith("_zhibu_stage_")
+    assert not tmp_stage_parent.exists()
 
 
 def test_fine_pitch_ic_gnd_pins_get_stage1_fanout_vias_clear_of_all_pads() -> None:
