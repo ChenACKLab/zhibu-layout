@@ -676,7 +676,6 @@ def build_v2_geometry_bundle(
             tht_ys = [pt[1] for pt in tht_pts]
             smd_cx, smd_cy = sum(smd_xs) / len(smd_xs), sum(smd_ys) / len(smd_ys)
             tht_cx, tht_cy = sum(tht_xs) / len(tht_xs), sum(tht_ys) / len(tht_ys)
-            from shapely.geometry import box as shapely_box
             if abs(smd_cx - tht_cx) >= abs(smd_cy - tht_cy):
                 y_lo, y_hi = min(min(smd_ys), min(tht_ys)) - 2.5, max(max(smd_ys), max(tht_ys)) + 2.5
                 if smd_cx > tht_cx:
@@ -747,8 +746,66 @@ def build_v2_geometry_bundle(
                 next_priority += 1
         elif pspec.delivery_mode == "INNER_PLANE" and context.stackup.copper_layer_count >= 4:
             # 4L+ board: dedicate INNER_2 (layer 16) to power plane with 20H extra pullback!
+            # Add a native NO_POURS keepout on Layer 16 over exposed-pad GND switching/power ICs
+            # (e.g. RT8289GSP / MP1584EN SOIC-8EP with footprint-embedded thermal vias) to improve
+            # EMI isolation and prevent inner-plane thermal-via clearance violations!
             inset_20h = profile.mechanical.pour_board_inset_mm + profile.mechanical.inner_power_20h_extra_inset_mm
             inner_poly = board_poly.buffer(-inset_20h)
+            for c_ep in context.components:
+                if c_ep.category_hint != "POWER_IC" or c_ep.designator not in legalized.placements:
+                    continue
+                has_gnd_ep = any(
+                    p.net
+                    and p.net.upper() == "GND"
+                    and (
+                        p.pad_number.upper() in {"9", "EP", "PAD", "EPAD", "GND_EP"}
+                        or (p.pad_width_mm and p.pad_height_mm and p.pad_width_mm >= 2.0 and p.pad_height_mm >= 2.0)
+                    )
+                    for p in c_ep.pins
+                )
+                if has_gnd_ep:
+                    ep_pl = legalized.placements[c_ep.designator]
+                    ep_ko = ep_pl.body_polygon.buffer(0.45, join_style="mitre").intersection(inner_poly)
+                    if isinstance(ep_ko, Polygon) and not ep_ko.is_empty:
+                        bundle.crystal_keepouts.append(
+                            KeepoutZoneSpec(
+                                name=f"_ZP_EP_INNER_NOPOUR_{c_ep.designator}",
+                                layer_id=16,
+                                rule_types=[7],  # NO_POURS on INNER_2
+                                polygon_mm=_poly_to_coords(ep_ko),
+                            )
+                        )
+                    # Also guard opposite outer layer strictly over the GND exposed thermal pad (not full IC body)
+                    # against traces crossing footprint-embedded EP thermal vias
+                    opp_layer_id = 2 if ep_pl.layer == "TOP" else 1
+                    ep_pads = [
+                        p
+                        for p in c_ep.pins
+                        if p.net
+                        and p.net.upper() == "GND"
+                        and (
+                            p.pad_number.upper() in {"9", "EP", "PAD", "EPAD", "GND_EP"}
+                            or (p.pad_width_mm and p.pad_height_mm and p.pad_width_mm >= 2.0 and p.pad_height_mm >= 2.0)
+                        )
+                        and p.pad_number in ep_pl.pin_world_coords
+                    ]
+                    if ep_pads:
+                        ep_p = ep_pads[0]
+                        ex, ey = ep_pl.pin_world_coords[ep_p.pad_number]
+                        ew = max(ep_p.pad_width_mm or 2.5, 2.2) * 0.5 + 0.35
+                        eh = max(ep_p.pad_height_mm or 2.5, 2.2) * 0.5 + 0.35
+                        ep_back_ko = shapely_box(ex - ew, ey - eh, ex + ew, ey + eh).intersection(safe_pour_board)
+                    else:
+                        ep_back_ko = ep_pl.body_polygon.buffer(0.15, join_style="mitre").intersection(safe_pour_board)
+                    if isinstance(ep_back_ko, Polygon) and not ep_back_ko.is_empty:
+                        bundle.crystal_keepouts.append(
+                            KeepoutZoneSpec(
+                                name=f"_ZP_EP_BACK_NOWIRES_{c_ep.designator}",
+                                layer_id=opp_layer_id,
+                                rule_types=[5],  # NO_WIRES on opposite outer layer
+                                polygon_mm=_poly_to_coords(ep_back_ko),
+                            )
+                        )
             if isinstance(inner_poly, Polygon) and not inner_poly.is_empty:
                 bundle.local_power_pours.append(
                     LocalPourSpec(

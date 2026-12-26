@@ -182,3 +182,43 @@ def test_fine_pitch_ic_gnd_pins_get_stage1_fanout_vias_clear_of_all_pads() -> No
     ic_gnd_vias = [v for v in v2.stage1_vias if v.role == "IC_GND_FANOUT"]
     assert len(ic_gnd_vias) >= 1, "Expected Stage-1.5 IC_GND_FANOUT via for fine-pitch IC GND pin"
     assert all(v.via_type == 0 and v.stub_from_mm is not None for v in ic_gnd_vias)
+
+
+def test_four_layer_faster_caps_native_trunk_width_and_carves_ep_power_ic_inner_plane() -> None:
+    """4L FASTER native Track.defaultValue must never exceed fine-pitch min_pad_escape_mm,
+    and INNER_2 power plane must emit a Layer-16 NO_POURS cutout over GND exposed-pad switching ICs."""
+    from src.engine.executor import _build_engine_and_staged_plan
+
+    profile = EngineeringProfile()
+    ctx = _make_sample_context(include_unknown_ic=False, copper_layers=4)
+    # Give U1 (POWER_IC) a GND exposed pad "9" and give U2 a fine-pitch 0.30mm 3V3 pin
+    u1 = next(c for c in ctx.components if c.designator == "U1")
+    u1.pins.append(
+        PinInfo(pad_number="9", net="GND", rel_x_mm=0.0, rel_y_mm=0.0, abs_x_mm=15.0, abs_y_mm=10.0, pad_width_mm=2.5, pad_height_mm=2.5)
+    )
+    u2 = next(c for c in ctx.components if c.designator == "U2")
+    for p in u2.pins:
+        if p.net == "3V3":
+            p.pad_width_mm = 0.30
+            p.pad_height_mm = 1.0
+            p.min_adj_pitch_mm = 0.65
+
+    constraints = KnowledgeRetriever().retrieve(ctx)
+    plan = build_rule_based_baseline_plan(ctx, constraints, iteration=1)
+    plan.power_delivery_plan = [
+        PowerDeliveryDirective(
+            net_name="3V3",
+            expected_current_a=2.0,
+            preferred_carrier="INNER_PLANE",
+            pour_anchor_designators=["U1", "U2"],
+        )
+    ]
+    pwr_plans = compute_power_net_plans(ctx, plan, profile)
+    _, _, pwr_rule_cfg = _build_engine_and_staged_plan(ctx, plan, pwr_plans, profile, [1, 15, 2])
+    rule_3v3 = next(r for r in pwr_rule_cfg["powerNets"] if r["netName"] == "3V3")
+    assert rule_3v3["trunkMm"] <= 0.31, f"4L FASTER defaultValue must fit 0.30mm pad escape, got {rule_3v3['trunkMm']}"
+
+    leg = DeterministicLegalizer(profile=profile).legalize(ctx, plan)
+    v2 = build_v2_geometry_bundle(ctx, leg, plan, pwr_plans, profile)
+    ep_cutouts = [ko for ko in v2.crystal_keepouts if ko.layer_id == 16 and 7 in ko.rule_types]
+    assert len(ep_cutouts) >= 1, "Expected Layer-16 NO_POURS cutout over GND exposed-pad POWER_IC"

@@ -21,14 +21,16 @@
 
 ---
 
-## 二、可运行测试案例索引（已扩展至 4 个梯度真实 `.eprj3` 案例，超额对标赛事要求）
+## 二、可运行测试案例索引（已扩展至 6 个真实 `.eprj3` 工程，含 2 个立创开源广场真实原理图）
 
-| 案例编号 | 目录路径 | 板层与贴片类型 | 重点验证能力 | 实测结果（V2-M2b 终轮 `71f88fd` 独立新会话） |
+| 案例编号 | 目录路径 | 板层与规模 | 重点验证能力 | 实测结果（V2-M2c 独立新会话） |
 | :--- | :--- | :--- | :--- | :--- |
-| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 单面贴片优先 | USB-C + CH340C + AMS1117-3.3 + USB 差分对 + 4×M3 安装孔（14 器件）：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、IPC+焊盘 `34 mil` 电源与 `_ZP_PWR_VBUS` 局域铺铜、去耦地孔与丝印合法化 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.000 mm`, **`221.07 mm`**, **`61.61s`**, 丝印 `18` 项 0 碰撞/0 倒置, 去耦地孔最大 `1.93 mm`, 遵从率 100%） |
-| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 含晶振与多路去耦 | STM32F103C8T6 最小系统（17 器件）：Stage-1 锁死 `OSC_IN/OUT`、16MHz 晶振顶层 `NO_POURS` + 底层 `NO_WIRES` + GND 围栏过孔 + MCU 腹地地孔 + `_ZP_PWR_VIN` 局域铜皮、L2+L3 溯源 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`219.29 mm`**, **`68.04s`**, 晶振距 `6.14 mm` / 底部跨线 **`0`** / 围栏 `9` 孔, 丝印 `23` 项 0/0, 遵从率 100%） |
-| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 双面贴片允许 | 4 层高密度混装板（16 器件，ME6211+LM358+NE555P DIP-8）：双面合法化、THT 跨面避让、`INNER_2` `3V3` 20H 电源内电层 + 底层镜像丝印 + 模拟区隔离、L3 降级 | ✅ **PASS**（**DRC=0**, 未布通 0%, **`231.42 mm`**, **`48.52s`**, 19 过孔, 模拟隔离 `20.99 mm`, 丝印 `22` 项 0/0, 遵从率 100%） |
-| **Case 4** | `tests/fixtures/case_4_typec_fuse_power/` | 2 层板 / 高电流防护链 | USB-C + ST `USBLC6-2SC6` ESD/TVS + 1206 2A PTC 自恢复保险丝 (`C883135`) + AMS1117-3.3 + CH340C + 5V 辅助输出排针 `J3` + UART 排针 `J2`（15 器件）：有序防护链、≥2A `DIRECT_CONNECT` 双局域电源铜皮、过 ESD 差分调谐 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 **`0.000 mm`**, **`234.71 mm`**, **`50.35s`**, `VBUS`/`VBUS_PROT` `DIRECT_CONNECT` 局域铜皮, 丝印 `21` 项 0/0 含 `J2`/`J3` 脚位丝印, 遵从率 100%） |
+| **Case 1** | `tests/fixtures/case_1_usb_uart_power/` | 2 层板 / 14 器件 | USB-C + CH340C + AMS1117-3.3 + USB 差分对：Stage-1 锁死 USB 差分（`0.000 mm` 等长）、45° 倒角正交 `_ZP_PWR_VBUS` 局域铺铜、Stage-1.5 锁定去耦地孔与 `PWR`/`TX` 灯标丝印 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 `0.000 mm`, `222.59 mm`, **`52.20s`** [脚本 `39.11s`], 丝印 `20` 项 0/0, 去耦地孔最大 **`1.93 mm`**, 遵从率 100%） |
+| **Case 2** | `tests/fixtures/case_2_stm32_minsys/` | 2 层板 / 17 器件 | STM32F103C8T6 最小系统：16MHz 晶振保护 + 4 颗 LQFP-48 `IC_GND_FANOUT` 锁定腹地扇出孔 + 正交 `_ZP_PWR_VIN` 铜皮 + `J2` 统一横排脚位丝印 | ✅ **PASS**（**DRC=0**, 未布通 0%, `223.60 mm`, **`40.99s`** [脚本 `27.06s`, 提速 40%], 晶振距 `6.14 mm` / 底部跨线 **`0`** / 围栏 `11` 孔, 去耦地孔最大 **`1.39 mm`**, 丝印 `24` 项 0/0, 遵从率 100%） |
+| **Case 3** | `tests/fixtures/case_3_multilayer_dual_side/` | 4 层板 / 16 器件（双面混装） | ME6211 + LM358 + NE555P DIP-8：双面合法化、THT 跨面避让、`INNER_2` 3V3 内电层、底层镜像丝印、Stage-1.5 锁定过孔使总走线缩短 43% | ✅ **PASS**（**DRC=0**, 未布通 0%, **`154.94 mm`**, **`39.73s`** [脚本 `26.72s`], 24 过孔, 去耦地孔最大 **`1.39 mm`**, 丝印 `21` 项 0/0, 遵从率 100%） |
+| **Case 4** | `tests/fixtures/case_4_typec_fuse_power/` | 2 层板 / 15 器件（高电流防护链） | Type-C + `USBLC6-2SC6` ESD + 1206 2A PTC 保险丝 + AMS1117 + CH340C：有序防护链、≥2A `DIRECT_CONNECT` 双正交局域电源铜皮、过 ESD `0.000 mm` 差分调谐 | ✅ **PASS**（**DRC=0**, 未布通 0%, 差分差 **`0.000 mm`**, `232.81 mm`, **`50.34s`** [脚本 `37.23s`], 去耦地孔最大 **`1.39 mm`**, 丝印 `22` 项 0/0, 遵从率 100%） |
+| **Case 5** | `tests/fixtures/case_5_oshw_mp1584_buck/` | 2 层板 / 19 器件（**立创开源广场真实原理图**, GPL 3.0） | 复现 `oshwhub.com/264xry/dc-dc-jiang-ya-mo-kuai-_mp1584en`：`MP1584EN` 3A 开关降压（西入东出线性功率流、`IN+`/`SW`/`OUT+` 三路 3A `DIRECT_CONNECT` 正交铜皮、SOIC-8EP 散热过孔、敏感 `FB/COMP` 隔离、实时可视化 `--visible --keep-open` 演示） | ✅ **PASS**（**DRC=0**, 未布通 0%, **`155.69 mm`**, **`31.43s`** [脚本 **`16.71s`**], 去耦地孔最大 **`1.61 mm`**, 丝印 `27` 项 0/0, 3 路 3A 铜皮全过, 遵从率 100%） |
+| **Case 6** | `tests/fixtures/case_6_oshw_tb6612_motor/` | 4 层板 / **41 器件**（**立创开源广场真实原理图**, CC BY-NC-SA 3.0） | 复现 `oshwhub.com/winsen1/tb6612-motor-drive-module-with-5`：`TB6612FNG` 双 H 桥 + `RT8289GSP` 12V→5V 3A 降压 + `RT9013` 3.3V LDO + PMOS 防反接 + PTC/TVS + 8 边锁接口（`INNER_1=GND`/`INNER_2=5V` + 4L 外层 `[1, 2]` `ULTRA_FAST` + EP 散热孔双层隔离窗） | ✅ **PASS**（**DRC=0**, 未布通 0%, `1546.93 mm`, **`75.71s`** [脚本 `57.89s`, Stage-2 仅 `11.59s`], 去耦地孔最大 **`1.39 mm`**, **`70`** 项丝印 **0/0**, 12 路电源/电机相线 100% 载流达标, 遵从率 91.7%） |
 
 ---
 
@@ -59,3 +61,8 @@
   3. **B3 模块 5 100% 物理几何审计与《电气载流与 DFM 工程计算书》**（`b178c24` / `71f88fd`，`evaluate_board.js` + `board_evaluator.py` + `markdown_report.py` + `docs/schemas/eval_report.schema.json`）：全面消除声明式占位检查，新增按线长加权与分层铜厚的 IPC-2152 载流审计、晶振距 MCU / 底面跨线数 / GND 围栏过孔实测、去耦地孔距离实测与全板丝印碰撞/倒置审计并接入 `overall_pass` 门控；
   4. **Windows 大板卡命令行防超长修复**（`48626f0`，`src/bridge/lceda_cli.py`）：`invoke_file` 对超过 12 KB 的 `--args` 自动安全内联至临时 `--code-file`，彻底规避 Windows `CreateProcess` 32 KB 上限（`WinError 206`）；
   5. **全分支审查 + 终轮 4/4 全量实测验收**（`71f88fd`）：完成独立代码审查与全部 Critical/Important 问题 TDD 修复，**`65/65` 单元测试全绿**，全部 **4/4 真实 `.eprj3` 案例** 经 `prepare → validate-plan → build --fail-on-eval-fail` 独立新会话复验达成原生 **`DRC=0`**、**`0%` 未布通**、**`100%` 约束遵从**、**丝印 `0` 碰撞 / `0` 倒置**、Case 1 & Case 4 USB 差分均 **`0.000 mm`**、Case 2 晶振底面跨线 **`0`**，且 4 张 `preview.png` 均经人工视觉检查确认，无残留 CLI 会话与临时目录。
+- **2026-12-26（V2-M2c — 速度/布板质量跃升 + 2 个立创开源广场真实工程全量通过 + 嘉立创实时可视化实况画板）**：
+  1. **Stage-1.5 锁定回流过孔与 IC 腹地扇出**（`0668974`）：修复铺铜前 `placeVerifiedVias` 误删 `No Connection` 过孔问题，并新增多脚贴片 IC `IC_GND_FANOUT` 锁定扇出，全套 6 块板去耦电容接地过孔最大距均压入 **`1.39~1.93 mm`（全绿 ≤ 2.0 mm）**，Case 2 引擎耗时由 `68.04s` 降至 **`40.99s`（-40%）**，Case 3 总走线缩短 **-43%**（`272 mm → 154.94 mm`）；
+  2. **45° 倒角正交电源铜皮 + 丝印美学升级**：新增正交电源铜皮构造器、排针全排统一旋转角、LED 功能丝印（`PWR`/`TX`/`RX`/`USR`）以及高密度板实时螺旋丝印避让兜底；
+  3. **真实开源工程适配与 4 层板外层 `ULTRA_FAST` 架构**：扩展 `board_parser.py` / `power_calc.py` / `v2_geometry.py` / `executor.py` 支持多脚 `H*` 排针、`U*` 端子/XH/TVS/MOS、`IN+`/`OUT+`/`VM` 电源网、显式开关节点 `SW`/电机相线 IPC-2152 载流、SOIC-8EP 内置散热过孔 `INNER_2` + 底面 `NO_WIRES` 隔离窗，以及 4 层高密度板外层 `[1, 2]` `ULTRA_FAST` 15× 提速；
+  4. **新增 2 个立创开源广场真实工程实测全过 + 嘉立创实况可视化演示**：构建并通过 `case_5_oshw_mp1584_buck`（19 器件 2L 3A 开关降压，`31.43s` / 脚本 `16.71s`，`DRC=0`）与 `case_6_oshw_tb6612_motor`（41 器件 4L 电机驱动+双稳压，`75.71s`，`DRC=0`，`70/70` 丝印 `0` 冲突），并实测 `--visible --keep-open --watch-delay-ms` 在独立嘉立创窗口实时演示完整画板过程且不干扰用户既有窗口；**`72/72` 单元测试全绿**，**6/6 真实工程独立重开会话原生 `DRC=0`**。

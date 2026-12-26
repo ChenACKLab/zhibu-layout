@@ -1,0 +1,96 @@
+{
+  "name": "zhibu-build-case-5-oshw-mp1584-buck",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-26 17:08:11",
+  "updated_at": "2026-12-26 17:08:11",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "立创开源广场真实原理图复现：DC-DC降压模块_MP1584EN (https://oshwhub.com/264xry/dc-dc-jiang-ya-mo-kuai-_mp1584en, Author: 264xry, GPL 3.0; 2层板, 44x28mm, 3A开关降压+4xM3安装孔)",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "6bcaaf52d3d3049e",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "2c826692ecc04e10": {
+        "uuid": "2c826692ecc04e10",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "07a57be45e4bf529": {
+        "uuid": "07a57be45e4bf529",
+        "name": "Schematic1",
+        "board": "2c826692ecc04e10",
+        "source": "",
+        "version": "1798276115621",
+        "updateTime": 1798276115621
+      }
+    },
+    "sheets": {
+      "e9877a5056f791bf": {
+        "uuid": "e9877a5056f791bf",
+        "title": "P1",
+        "schematic_uuid": "07a57be45e4bf529",
+        "zIndex": 1,
+        "source": "",
+        "version": "1798276115621",
+        "updateTime": 1798276115621
+      }
+    },
+    "pcbs": {
+      "1cf7214611890948": {
+        "uuid": "1cf7214611890948",
+        "title": "PCB1",
+        "board": "2c826692ecc04e10",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1798276127496",
+        "updateTime": 1798276127496
+      }
+    },
+    "panels": {
+      "c3caea389f6347a5": {
+        "uuid": "c3caea389f6347a5",
+        "title": "Panel1",
+        "zIndex": null
+      }
+    },
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "6bcaaf52d3d3049e",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}

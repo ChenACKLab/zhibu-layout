@@ -1696,8 +1696,9 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
         let latestDrc = await runBatchPassADirectViaLink(drcGnd);
 
         // Pass B (Batch Try 1, 2L only): 1 SINGLE batch wave across remaining unrouted GND pads (1 pour rebuild!)
-        // Skip Pass B on 4L+ boards (direct via to INNER_1 GND plane in Pass C is faster & cleaner!)
-        if (routeOptimization === 2) {
+        // Skip Pass B whenever an internal GND plane (layer 15) exists (direct via to INNER_1 in Pass C is faster & cleaner!)
+        const hasInnerGndPlane = Array.isArray(pourLayers) && pourLayers.includes(15);
+        if (routeOptimization === 2 && !hasInnerGndPlane) {
           const beforeWaveNoConnCount = (latestDrc?.violations || []).filter((v) => v.errorType === 'No Connection').length;
           const remaining = extractUnroutedGndPads(latestDrc);
           if (remaining.length > 0) {
@@ -2023,7 +2024,7 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
           let padDone = false;
 
           // D1: Up to 3 untried same-layer stubs on 2L (only executes for final stubborn pads!)
-          const d1Cands = routeOptimization === 2
+          const d1Cands = (routeOptimization === 2 && !hasInnerGndPlane)
             ? buildSameLayerCands(gp).filter((c) => !isDrcFailed(gp.id, c.key)).slice(0, 3)
             : [];
           for (const c of d1Cands) {
@@ -2127,8 +2128,8 @@ if (routerMode !== 'export_dsn' && routerMode !== 'none') {
         }
       }
 
-      // Last-resort guaranteed fallback on 4+L (FASTER drops direct GND vias to INNER_1 without 2L daisy-chain bloat!)
-      if (routeOptimization !== 2) {
+      // Last-resort guaranteed fallback on 4+L (drops direct GND vias to INNER_1 without 2L daisy-chain bloat!)
+      if (routeOptimization !== 2 || (Array.isArray(pourLayers) && pourLayers.includes(15))) {
         await eda.pcb_Document.startCalculatingRatline();
         await new Promise((r) => setTimeout(r, 120));
         const rlAfterDrop = await eda.pcb_Document.getRatlines({ limit: 200 });
@@ -2358,6 +2359,43 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
           promoted = ci > 0;
           foundFree = true;
           break;
+        }
+      }
+      if (!foundFree) {
+        // Live post-route spiral ring rescue for dense boards when all precomputed offsets hit new vias
+        const origRot = Number(spec.rotationDeg || 0);
+        const altRot = origRot === 0 ? 90 : 0;
+        const radiiMil = [48, 74, 102, 134, 170];
+        let minBx = -1e9, maxBx = 1e9, minBy = -1e9, maxBy = 1e9;
+        if (Array.isArray(pourPolygonMil) && pourPolygonMil.length >= 4) {
+          const xs = [], ys = [];
+          for (let pi = 0; pi < pourPolygonMil.length; pi++) {
+            const v = pourPolygonMil[pi];
+            if (typeof v === 'number' && typeof pourPolygonMil[pi + 1] === 'number') {
+              xs.push(v); ys.push(pourPolygonMil[pi + 1]); pi += 1;
+            }
+          }
+          if (xs.length >= 3) {
+            minBx = Math.min(...xs) + 18; maxBx = Math.max(...xs) - 18;
+            minBy = Math.min(...ys) + 18; maxBy = Math.max(...ys) - 18;
+          }
+        }
+        outerSpiral:
+        for (const rMil of radiiMil) {
+          for (let ai = 0; ai < 16; ai++) {
+            const ang = (ai * Math.PI) / 8.0;
+            const cx = spec.xMil + rMil * Math.cos(ang);
+            const cy = spec.yMil + rMil * Math.sin(ang);
+            if (cx < minBx || cx > maxBx || cy < minBy || cy > maxBy) continue;
+            for (const tryRot of [origRot, altRot]) {
+              if (isLiveSilkFree(cx, cy, spec.text, spec.fontSizeMil, tryRot, layerId)) {
+                chosen = { xMil: cx, yMil: cy, rotationDeg: tryRot };
+                promoted = true;
+                foundFree = true;
+                break outerSpiral;
+              }
+            }
+          }
         }
       }
       if (!foundFree) {

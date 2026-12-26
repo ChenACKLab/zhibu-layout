@@ -1,0 +1,233 @@
+{
+  "schema_version": "1.0",
+  "iteration": 1,
+  "design_rationale": "真实立创开源广场原理图复现规划（DC-DC降压模块_MP1584EN, oshwhub.com/264xry/dc-dc-jiang-ya-mo-kuai-_mp1584en, GPL 3.0）：遵循开关电源经典西入东出线性功率流 H1(IN+)/H3(GND) -> C2(10uF)/C3(100nF) -> U1(MP1584EN) + D1(SS34)/C1(BST)/L1(4.7uH) 紧凑高频开关环路 -> C5(10uF)/C4(100nF) -> H2(OUT+)/H4(GND)；IN+、SW、OUT+ 三条 3.0A 功率通道全部启用 45° 倒角正交局部电源铜皮与 DIRECT_CONNECT 全连接；敏感反馈与补偿网络（FB/COMP/EN/FREQ 电阻电容及 R2 可调电位器）集中布置于南侧安静区远离 SW 高 di/dt 环路。针对 U1 (C15051 / MP1584EN-LF-Z) 未命中本地手册库，已严格按 L3 降级标记人工复核，不编造任何手册条款。",
+  "assembly_policy": {
+    "placement_mode": "SINGLE_SIDE_PREFERRED",
+    "primary_side": "TOP",
+    "side_overrides": []
+  },
+  "via_policy": {
+    "minimize_vias": true,
+    "max_vias_per_signal_net": 2,
+    "prefer_same_layer_short_nets": true,
+    "ground_pour_layers": ["TOP", "BOTTOM"]
+  },
+  "zones": [
+    {
+      "zone_id": "Z-IN",
+      "name": "DC Input Headers & Input Decoupling Caps",
+      "role": "POWER",
+      "board_region": "WEST",
+      "preferred_side": "TOP",
+      "designators": ["H1", "H3", "C2", "C3"],
+      "adjacent_zones": ["Z-BUCK"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-BUCK",
+      "name": "MP1584EN Switching Buck Stage (IC, Catch Schottky, Bootstrap, 4.7uH Inductor)",
+      "role": "POWER",
+      "board_region": "CENTER",
+      "preferred_side": "TOP",
+      "designators": ["U1", "C1", "D1", "L1"],
+      "adjacent_zones": ["Z-IN", "Z-OUT", "Z-CTRL"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-CTRL",
+      "name": "Feedback Trimmer, Compensation RC, EN & FREQ Control Passives",
+      "role": "ANALOG_SENSOR",
+      "board_region": "SOUTH",
+      "preferred_side": "TOP",
+      "designators": ["R1", "R3", "R5", "C6", "R6", "R2", "R4"],
+      "adjacent_zones": ["Z-BUCK", "Z-OUT"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-OUT",
+      "name": "Output Bulk/HF Filter Caps & Output Power Headers",
+      "role": "INTERFACE",
+      "board_region": "EAST",
+      "preferred_side": "TOP",
+      "designators": ["C5", "C4", "H2", "H4"],
+      "adjacent_zones": ["Z-BUCK", "Z-CTRL"],
+      "keep_away_from_zones": []
+    }
+  ],
+  "edge_locks": [
+    {
+      "designator": "H1",
+      "edge": "WEST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "IN+ 电源输入排针锁定西侧板边靠北，正对 U1 VIN 输入级与 C2/C3 滤波电容"
+    },
+    {
+      "designator": "H3",
+      "edge": "WEST",
+      "order_along_edge": 2,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "输入 GND 排针锁定西侧板边，紧邻 H1 构成最小输入功率回路"
+    },
+    {
+      "designator": "H2",
+      "edge": "EAST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "OUT+ 电源输出排针锁定东侧板边靠北，正对 L1 与 C5/C4 输出滤波级"
+    },
+    {
+      "designator": "H4",
+      "edge": "EAST",
+      "order_along_edge": 2,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "输出 GND 排针锁定东侧板边，紧邻 H2 构成最小输出功率回路"
+    }
+  ],
+  "decoupling_pairings": [
+    {
+      "capacitor_designator": "C3",
+      "target_ic_designator": "U1",
+      "target_power_net": "IN+",
+      "target_pin_numbers": ["7"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.5,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C2",
+      "target_ic_designator": "U1",
+      "target_power_net": "IN+",
+      "target_pin_numbers": ["7"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 5.5,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C4",
+      "target_ic_designator": "L1",
+      "target_power_net": "OUT+",
+      "target_pin_numbers": ["2"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.5,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C5",
+      "target_ic_designator": "L1",
+      "target_power_net": "OUT+",
+      "target_pin_numbers": ["2"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 5.5,
+      "priority": "P0"
+    }
+  ],
+  "proximity_groups": [
+    {
+      "group_id": "PG-SW-LOOP",
+      "anchor_designator": "U1",
+      "member_designators": ["C1", "D1", "L1"],
+      "max_radius_mm": 7.5,
+      "same_side_required": true,
+      "reason": "Buck 高频开关环路（U1.SW <-> D1.K <-> L1.1 及自举电容 C1）最小化环路面积与寄生电感"
+    },
+    {
+      "group_id": "PG-CTRL",
+      "anchor_designator": "U1",
+      "member_designators": ["R1", "R3", "R5", "C6", "R6", "R4", "R2"],
+      "max_radius_mm": 11.0,
+      "same_side_required": true,
+      "reason": "反馈分压(FB)、补偿(COMP)、频率(FREQ)与使能(EN)小信号器件紧贴 U1 控制侧布置"
+    }
+  ],
+  "ordered_chains": [
+    {
+      "chain_id": "PC-BUCK-FLOW",
+      "kind": "POWER_ENTRY",
+      "designators": ["H1", "C2", "U1", "L1", "C5", "H2"],
+      "rationale": "3A DC-DC 降压主功率路径严格沿西向东直线展开：输入端子 -> 输入滤波 -> 开关芯片 -> 功率电感 -> 输出滤波 -> 输出端子"
+    }
+  ],
+  "power_delivery_plan": [
+    {
+      "net_name": "IN+",
+      "expected_current_a": 3.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["H1", "C2", "C3", "U1"],
+      "rationale": "3A 降压输入主母线采用高优先级 45° 倒角正交局部电源铜皮叠加 DIRECT_CONNECT 全连接"
+    },
+    {
+      "net_name": "SW",
+      "expected_current_a": 3.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["U1", "D1", "L1"],
+      "rationale": "MP1584EN 高频 3A 开关节点采用紧凑低感局部铜皮直连 U1.SW、SS34 阴极与 4.7uH 电感"
+    },
+    {
+      "net_name": "OUT+",
+      "expected_current_a": 3.0,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["L1", "C5", "C4", "H2"],
+      "rationale": "3A 降压输出主母线采用高优先级正交局部电源铜皮叠加 DIRECT_CONNECT 全连接直达输出排针"
+    }
+  ],
+  "crystal_protections": [],
+  "power_routing_order": "AFTER_SIGNALS",
+  "routing_priorities": [
+    {
+      "rank": 1,
+      "net_or_pair": "SW",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 1.0,
+      "avoid_vias": true,
+      "notes": "3A 开关节点同层宽铜皮短直互连，严禁跨层打孔"
+    },
+    {
+      "rank": 2,
+      "net_or_pair": "IN+",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 1.0,
+      "avoid_vias": false,
+      "notes": "3A 输入电源母线宽铜皮加粗走线"
+    },
+    {
+      "rank": 3,
+      "net_or_pair": "OUT+",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 1.0,
+      "avoid_vias": false,
+      "notes": "3A 输出电源母线宽铜皮加粗走线"
+    },
+    {
+      "rank": 4,
+      "net_or_pair": "FB",
+      "kind": "SIGNAL",
+      "preferred_layers": ["TOP", "BOTTOM"],
+      "min_width_mm": 0.2,
+      "avoid_vias": false,
+      "notes": "反馈采样走线远离 SW 开关铜皮，短直接入 U1.FB"
+    }
+  ],
+  "constraint_responses": [
+    {"constraint_id": "C-001", "status": "HONORED", "action_taken": "C2/C3 紧贴 U1.7(IN+) 输入引脚，C4/C5 紧贴 L1 输出端并自动打 <=2.0mm 锁定 GND 回流过孔"},
+    {"constraint_id": "C-002", "status": "HONORED", "action_taken": "H1/H3 锁定西侧板边，H2/H4 锁定东侧板边且插口全部朝外"},
+    {"constraint_id": "C-003", "status": "HONORED", "action_taken": "Legalizer 严格避让四角 4 个 M3 安装孔禁布圆"},
+    {"constraint_id": "C-004", "status": "HONORED", "action_taken": "输入/输出滤波电容紧耦合布局，IN+/SW/OUT+ 全部启用 3A 正交局部铜皮与 DIRECT_CONNECT"},
+    {"constraint_id": "C-005", "status": "HONORED", "action_taken": "2 层常规密度板采用 SINGLE_SIDE_PREFERRED 全顶面贴片降低生产成本"},
+    {"constraint_id": "C-006", "status": "HONORED", "action_taken": "TOP 与 BOTTOM 双面实心 GND 铺铜并自动补齐缝合与回流过孔"},
+    {"constraint_id": "C-007", "status": "HONORED", "action_taken": "按西入东出线性拓扑解开飞线，启用 minimize_vias=true 控制信号过孔数"},
+    {"constraint_id": "C-008", "status": "DEFERRED_TO_HUMAN", "action_taken": "U1(MP1584EN-LF-Z, C15051) 本地知识库未收录原厂手册，严格按 L3 通用开关电源工程规范（紧凑 SW 环路+短直 FB 反馈+散热焊盘接地过孔）执行并标记人工投板前对照 MPS 官方手册复核，未编造任何手册条款"}
+  ]
+}

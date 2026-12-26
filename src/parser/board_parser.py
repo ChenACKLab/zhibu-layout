@@ -58,6 +58,20 @@ PACKAGE_SIZE_HINTS_MM: dict[str, tuple[float, float]] = {
     "5032": (5.2, 3.4),
     "TYPE-C": (9.2, 7.5),
     "USB-C": (9.2, 7.5),
+    "DB301V": (7.4, 7.4),
+    "KF301": (7.8, 7.6),
+    "XH2.54-6P": (17.5, 7.6),
+    "XH2.54-4P": (12.5, 7.6),
+    "XH2.54-2P": (7.5, 7.6),
+    "XH2.54": (10.5, 7.6),
+    "RVT1E221": (9.2, 6.8),
+    "0630": (7.4, 6.8),
+    "FXL0630": (7.4, 6.8),
+    "SLO0630": (7.4, 6.8),
+    "SMBJ": (7.2, 3.8),
+    "SMAJ": (6.8, 3.0),
+    "SS54": (7.5, 3.8),
+    "SS34": (6.8, 3.0),
 }
 
 LAYER_ID_MAP = {
@@ -258,10 +272,13 @@ def _classify_net(net_name: str, diff_net_set: set[str]) -> str:
         return "GROUND"
     if upper.startswith("LED_"):
         return "SIGNAL"
-    if re.search(
-        r"(^|_)(VCC|VDD|VBUS|VIN|VOUT|VBAT|5V|3V3|3\.3V|1V8|12V|24V|AVDD|DVDD|PWR_IN|PWR_OUT)($|_)",
-        upper,
-    ) or upper in {"PWR", "POWER"}:
+    if (
+        re.search(
+            r"(^|_)(VCC|VDD|VBUS|VIN\d*|VOUT\d*|VBAT|VM|VSYS|PVCC|5V0?|3V3|3\.3V|1V8|12V|24V|AVDD|DVDD|PWR_IN|PWR_OUT)($|_)",
+            upper,
+        )
+        or upper in {"PWR", "POWER", "IN+", "OUT+", "VIN+", "VOUT+", "+5V", "+3V3", "+3.3V", "+12V", "+24V"}
+    ):
         return "POWER"
     if re.search(r"(SWCLK|SWDIO|JTAG|TCK|TMS|TDI|TDO)", upper):
         return "SIGNAL"
@@ -283,7 +300,17 @@ def _classify_component(
     text = f"{name} {footprint}".upper()
     pin_nets = {p.net for p in pins if p.net}
 
-    if des.startswith(("H", "MH")) or "MOUNT" in text or "HOLE" in text:
+    conn_keywords = (
+        "USB", "TYPE-C", "HDR", "HEADER", "CONN", "JACK", "DC-005",
+        "XH", "PH2.0", "SWD", "TERMINAL", "SCREW", "DB301", "KF301",
+        "KF128", "WJ350", "JST", "SH1.0", "GH1.25", "XT30", "XT60", "DS1023",
+    )
+    if (
+        des.startswith("MH")
+        or "MOUNT" in text
+        or "HOLE" in text
+        or (des.startswith("H") and len(pins) <= 1 and not any(k in text for k in conn_keywords))
+    ):
         return ("MOUNTING", False)
     if des.startswith(("J", "P", "CN", "CON", "FPC", "FFC")):
         return ("INTERFACE_CONN", True)
@@ -300,12 +327,14 @@ def _classify_component(
         or des.startswith(("FU", "PTC", "TVS", "ESD"))
         or any(
             k in text
-            for k in ("FUSE", "PTC", "PPTC", "TVS", "ESD", "USBLC", "SRV05", "SMBJ", "SMAJ", "POLY", "TPD2E", "TPD4E", "PESD")
+            for k in ("FUSE", "PTC", "PPTC", "TVS", "ESD", "USBLC", "SRV05", "SMBJ", "SMAJ", "SMCJ", "POLY", "TPD2E", "TPD4E", "PESD")
         )
     ):
         return ("PROTECTION", False)
-    if des.startswith("USB") or any(
-        k in text for k in ("USB", "TYPE-C", "HDR", "HEADER", "CONN", "JACK", "DC-005", "XH", "PH2.0", "SWD")
+    if (
+        des.startswith("USB")
+        or (des.startswith("H") and len(pins) >= 2)
+        or any(k in text for k in conn_keywords)
     ):
         return ("INTERFACE_CONN", True)
     if des.startswith(("SW", "KEY", "BTN")) or (
@@ -319,9 +348,15 @@ def _classify_component(
     if des.startswith("L") or "IND" in text:
         return ("INDUCTOR", False)
     if des.startswith("U"):
+        if any(k in text for k in ("SI23", "AO34", "PMOS", "NMOS", "MOSFET", "IRF")):
+            return ("OTHER", False)
         if any(
             k in text
-            for k in ("1117", "LDO", "BUCK", "BOOST", "MP1584", "TPS", "SY80", "ME6211", "LM2596", "RT9013", "XC6206", "REG")
+            for k in (
+                "1117", "LDO", "BUCK", "BOOST", "MP1584", "MP23", "MP24", "TPS",
+                "SY80", "ME6211", "LM25", "LM78", "RT9013", "RT82", "XC6206",
+                "HT7333", "AP2112", "XL40", "XL60", "MT3608", "SX1308", "REG",
+            )
         ):
             return ("POWER_IC", False)
         if any(

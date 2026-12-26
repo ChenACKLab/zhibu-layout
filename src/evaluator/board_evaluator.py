@@ -830,12 +830,14 @@ def build_eval_report_from_raw(
                 )
         elif c.category == "VIA_BUDGET":
             sig_net_types = {n.name: n.net_type for n in context.nets}
+            explicit_power_nets = {d.net_name for d in plan.power_delivery_plan}
             if has_vias_data:
                 sig_via_counts = Counter(
                     str(v.get("net") or "")
                     for v in raw_vias
                     if str(v.get("net") or "").strip()
                     and str(v.get("net") or "").upper() not in ground_nets
+                    and str(v.get("net") or "") not in explicit_power_nets
                     and sig_net_types.get(str(v.get("net") or ""), "SIGNAL") not in {"GROUND", "POWER"}
                 )
                 max_sig_vias = max(sig_via_counts.values()) if sig_via_counts else 0

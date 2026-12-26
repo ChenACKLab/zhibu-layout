@@ -245,5 +245,77 @@ def test_invoke_file_inlines_large_args_into_code_file_to_avoid_windows_32kb_lim
     assert "X" * 100 in captured_code_contents[0]
 
 
+def test_oshwhub_real_world_designators_and_power_nets_classify_accurately() -> None:
+    """Real public OSHWHub schematics commonly use H1..H7 for pin headers, U* for screw terminals/XH/TVS/MOSFETs,
+    and IN+/OUT+/VM for power buses. None of these may be misclassified."""
+    from src.parser.board_parser import _classify_component, _classify_net
+    from src.schemas.board_context import PinInfo
+
+    two_pins = [
+        PinInfo(pad_number="1", net="IN+", rel_x_mm=0.0, rel_y_mm=-1.27, abs_x_mm=0.0, abs_y_mm=-1.27, is_through_hole=True),
+        PinInfo(pad_number="2", net="IN+", rel_x_mm=0.0, rel_y_mm=1.27, abs_x_mm=0.0, abs_y_mm=1.27, is_through_hole=True),
+    ]
+    one_hole = [
+        PinInfo(pad_number="1", net="GND", rel_x_mm=0.0, rel_y_mm=0.0, abs_x_mm=0.0, abs_y_mm=0.0, is_through_hole=True),
+    ]
+
+    # Power nets from OSHWHub MP1584EN & TB6612 modules
+    assert _classify_net("IN+", set()) == "POWER"
+    assert _classify_net("OUT+", set()) == "POWER"
+    assert _classify_net("VM", set()) == "POWER"
+    assert _classify_net("3.3V", set()) == "POWER"
+    assert _classify_net("SW", set()) == "SIGNAL"
+
+    # Multi-pin H1..H7 headers -> INTERFACE_CONN (NOT MOUNTING!); 1-pad M3 hole H1 -> MOUNTING
+    assert _classify_component("H1", "HDR-TH_2P-P2.54", "HDR-TH_2P-P2.54", two_pins, {"IN+": "POWER"}) == ("INTERFACE_CONN", True)
+    assert _classify_component("H5", "DS1023-2*6P", "HDR-TH_12P-P2.54-2X6", two_pins, {}) == ("INTERFACE_CONN", True)
+    assert _classify_component("H1", "M3_HOLE", "MOUNTING_M3", one_hole, {"GND": "GROUND"}) == ("MOUNTING", False)
+    assert _classify_component("MH1", "", "", two_pins, {}) == ("MOUNTING", False)
+
+    # U* screw terminals, XH2.54 connectors, TVS diodes, buck ICs, PMOS from OSHWHub TB6612
+    assert _classify_component("U6", "DB301V-3.5-2P", "CONN-TH_2P-P3.50", two_pins, {}) == ("INTERFACE_CONN", True)
+    assert _classify_component("U8", "XH2.54-6P", "CONN-TH_6P-P2.54_XH", two_pins, {}) == ("INTERFACE_CONN", True)
+    assert _classify_component("U4", "SMBJ3.3A", "SMB_L4.5-W3.6", two_pins, {}) == ("PROTECTION", False)
+    assert _classify_component("U2", "RT8289GSP", "SOP-8_EP", two_pins, {}) == ("POWER_IC", False)
+    assert _classify_component("U5", "SI2393DS-T1-GE3", "SOT-23-3", two_pins, {}) == ("OTHER", False)
+
+
+def test_power_calc_honors_explicit_high_current_non_power_nets_like_buck_sw_and_motor_phases() -> None:
+    """When layout_plan.power_delivery_plan explicitly targets a switching node (SW) or motor phase (AO1),
+    compute_power_net_plans must compute IPC-2152 width & local copper pour for it even if net_type == SIGNAL."""
+    from src.engine.power_calc import compute_power_net_plans
+    from src.knowledge import KnowledgeRetriever
+    from src.planner import build_rule_based_baseline_plan
+    from src.schemas.board_context import NetInfo, PinInfo
+    from src.schemas.engineering_profile import EngineeringProfile
+    from src.schemas.layout_plan import PowerDeliveryDirective
+    from tests.unit.test_knowledge_funnel import _make_sample_context
+
+    profile = EngineeringProfile()
+    ctx = _make_sample_context(include_unknown_ic=False, copper_layers=2)
+    u1 = next(c for c in ctx.components if c.designator == "U1")
+    c1 = next(c for c in ctx.components if c.designator == "C3")
+    u1.pins.append(PinInfo(pad_number="99", net="SW", rel_x_mm=1.0, rel_y_mm=0.0, abs_x_mm=16.0, abs_y_mm=10.0, pad_width_mm=1.2, pad_height_mm=1.2))
+    c1.pins.append(PinInfo(pad_number="99", net="SW", rel_x_mm=0.0, rel_y_mm=0.0, abs_x_mm=20.0, abs_y_mm=10.0, pad_width_mm=1.2, pad_height_mm=1.2))
+    ctx.nets.append(NetInfo(name="SW", net_type="SIGNAL", pin_refs=["U1.99", "C3.99"]))
+
+    constraints = KnowledgeRetriever().retrieve(ctx)
+    plan = build_rule_based_baseline_plan(ctx, constraints, iteration=1)
+    plan.power_delivery_plan.append(
+        PowerDeliveryDirective(
+            net_name="SW",
+            expected_current_a=3.0,
+            preferred_carrier="LOCAL_COPPER_POUR",
+            pour_anchor_designators=["U1", "C3"],
+        )
+    )
+    plans = compute_power_net_plans(ctx, plan, profile)
+    sw_plans = [p for p in plans if p.net_name == "SW"]
+    assert len(sw_plans) == 1
+    assert sw_plans[0].delivery_mode == "LOCAL_COPPER_POUR"
+    assert sw_plans[0].pad_connection_mode == "DIRECT_CONNECT"
+    assert sw_plans[0].ipc_min_width_mm > 1.0
+
+
 
 

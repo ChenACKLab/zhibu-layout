@@ -82,8 +82,8 @@ zhibu-layout/
 │   ├── engine/                     # 模块 4：确定性 Legalizer、IPC 载流计算、写回、分层锁线路由、批量铺铜与丝印合法化
 │   └── evaluator/                  # 模块 5：独立重开会话 100% 物理几何审计与《电气载流与 DFM 工程计算书》
 └── tests/
-    ├── unit/                       # 单元测试（65 项全绿）
-    └── fixtures/                   # 4 个可运行基准测试工程（case_1 / case_2 / case_3 / case_4）
+    ├── unit/                       # 单元测试（72 项全绿）
+    └── fixtures/                   # 6 个可运行真实工程（case_1~4 基准 + 2 个立创开源广场真实原理图 case_5/case_6）
 ```
 
 ---
@@ -133,7 +133,7 @@ zhibu-layout doctor
 zhibu-layout profile --show
 zhibu-layout profile --init ./engineering_profile.yaml
 
-# 运行全量单元测试（65 项）
+# 运行全量单元测试（72 项）
 pytest -v
 ```
 
@@ -147,6 +147,9 @@ zhibu-layout validate-plan --context runs/demo_case1/board_context.json --constr
 
 # 3. 确定性施工 + 独立新会话重开原生 DRC/飞线/preview.png 复验 + 追加跨客户端横评 CSV
 zhibu-layout build --project tests/fixtures/case_1_usb_uart_power/case_1_usb_uart_power.eprj3 --context runs/demo_case1/board_context.json --constraints runs/demo_case1/layout_constraints.json --plan examples/gemini_plans/case1_gemini_plan.json --client antigravity --provider google --model gemini-agent --out-dir runs/demo_case1/iter_1
+
+# 4. 实时可视化实况画板模式（在独立嘉立创 EDA 窗口中分波次实时观看布局/布线/铺铜/丝印过程，结束后保持窗口打开，不干扰现有用户窗口）
+zhibu-layout build --project tests/fixtures/case_5_oshw_mp1584_buck/case_5_oshw_mp1584_buck.eprj3 --context runs/v2_m2c_oshw/case5/board_context.json --constraints runs/v2_m2c_oshw/case5/layout_constraints.json --plan examples/gemini_plans/case5_oshw_mp1584_plan.json --out-dir runs/demo_live --visible --keep-open --watch-delay-ms 450 --fail-on-eval-fail
 ```
 
 ### 6. 兼容旧版单命令闭环与云端 API 模式（适合无头 / CI）
@@ -170,28 +173,31 @@ python run_agent.py --project tests/fixtures/case_3_multilayer_dual_side/case_3_
 
 ---
 
-## 五、目标验收表与 V2-M2b 全量 4 案例物理级闭环实测基准
+## 五、目标验收表与 V2-M2c 全量 6 案例（含 2 个立创开源广场真实原理图）实测基准
 
 详细量化目标、验收方法与各阶段实测状态请见：[**目标验收表（docs/ACCEPTANCE.md）**](docs/ACCEPTANCE.md)。
 
-在 **V2-M2b** 里程碑中，基于 V2-M2a 通用多端 AI Agent 工作流（原子 CLI + 多端标准 Skill + 批量铜皮重建提速），进一步补齐了硬件工程完整度三大支柱：
-1. **B1 确定性丝印合法化器**（`src/engine/silkscreen.py` + `apply_layout_and_route.js`）：统一字高 `0.9 mm` / 线宽 `0.15 mm`，严格正向 `0°/90°`（零 `180°/270°` 倒字），融合布线前 Shapely 避让与布线后实时过孔/焊盘防碰撞切换，支持底层镜像丝印（Layer 4）与单/双排直插排针引脚功能丝印（如 `5V`/`GND`/`TX`/`RX`/`DIO`/`CLK`）；
-2. **B2 高电流 Type-C 防护与供电样板工程（Case 4）**：调用立创真实在线元件库构建 `tests/fixtures/case_4_typec_fuse_power/`（Type-C 16P → ST `USBLC6-2SC6` ESD/TVS → 1206 2A PTC 自恢复保险丝 `BSMD1206-200-12V` → `C1` → `AMS1117-3.3` + 5V 辅助输出排针 `J3` + `CH340C` + UART 排针 `J2`），实测验证有序防护链、≥2A 自动 `DIRECT_CONNECT` 全连接高优先级局部电源铜皮、穿过 ESD 的 `0.000 mm` USB 差分等长与零碰撞丝印；
-3. **B3 模块 5 升级为 100% 物理几何审计与《电气载流与 DFM 工程计算书》**：基于独立重开会话真实持久化的走线、过孔、铜皮、丝印与焊盘几何，实测核验按线长加权的 IPC-2152 载流、晶振距 MCU / 底面跨线数（`= 0`）/ GND 过孔围栏数、去耦电容 GND 焊盘到最近地过孔距离以及全板丝印碰撞数（`= 0`）与倒置数（`= 0`），并纳入 `overall_pass` 门控。
+在 **V2-M2c** 里程碑中，围绕“更短画板时间、更高工程质量、真实开源广场复杂原理图验证、嘉立创桌面端实况可见画板”完成四大升级：
+1. **Stage-1.5 锁定回流/扇出过孔 + 智能四层外层 `ULTRA_FAST` 提速**：在 Stage 2 布线前锁定全部 `DECOUPLING_GND` / `THERMAL_GND` / `CRYSTAL_GND_RETURN` / 多脚 IC `IC_GND_FANOUT` 过孔，彻底杜绝细间距 LQFP/SSOP 接地脚被包夹并把去耦电容接地过孔距离全面压入 **`≤ 1.93 mm`（全绿）**；4 层高密度板自动使用限定外层 `[1, 2]` 的 `ULTRA_FAST`（保护 `INNER_1=GND` / `INNER_2=POWER` 完整内电层，41 器件复杂板布线耗时从超时 >90s 降至 **`11.59s`**）；
+2. **45° 倒角正交电源铜皮 + 丝印美学升级**：以正交岛+L 走廊+`0.32 mm` 45° 倒角替代斜拉凸包电源铜皮，排针引脚丝印全排统一朝向，自动为状态灯标注功能丝印（`PWR`/`TX`/`RX`/`USR`），密集板新增布线后实时螺旋避让兜底；
+3. **立创开源广场真实工程实测扩展至 6/6 全量通过**：引入两个全新拓扑的真实立创开源广场专业版工程——**Case 5** 19 器件 2 层 3A 开关降压模块（`DC-DC降压模块_MP1584EN`, GPL 3.0）与 **Case 6** 41 器件 4 层双路电机驱动+5V 降压+3.3V 稳压模块（`TB6612电机驱动模块`, CC BY-NC-SA 3.0），同步增强解析器与功率计算对 `H*` 多脚排针、`U*` 端子/XH/TVS/MOS、`IN+`/`OUT+`/`VM` 电源网及显式开关节点 `SW`/电机相线的原生支持；
+4. **嘉立创 EDA 实时可视化画板模式（`--visible --keep-open --watch-delay-ms`）**：支持在独立可视化嘉立创窗口中分 5 波次实时观看器件落位、过孔落孔、分层布线、正交电源铜皮浇注与丝印整理全过程，完成后保持窗口打开供工程师交互检查，同时不干扰既有用户窗口（`origin: "user"`）。
 
-全部 **4 个真实 `.eprj3` 基准工程** 均通过 `zhibu-layout prepare → validate-plan → build --fail-on-eval-fail` 在 `lceda-pro 4.1.128` **独立新会话重开原生 `DRC=0`** 严格复验（`65/65` 单元测试全绿，全量无残留 CLI 会话与临时目录）：
+全部 **6 个真实 `.eprj3` 工程** 均通过 `zhibu-layout prepare → validate-plan → build --fail-on-eval-fail` 在 `lceda-pro 4.1.128` **独立新会话重开原生 `DRC=0`** 严格复验（`72/72` 单元测试全绿，全量无残留临时目录）：
 
-| 基准工程 | 板层 / 贴片模式 | 原生 DRC | 未布通率 | USB 差分等长差 | 总走线长 / 过孔 | 施工耗时 | 丝印实测（碰撞 / 倒置） | 关键物理 DFM 核验 | 约束遵从率 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: |
-| **Case 1** `case_1_usb_uart_power`（USB-C + CH340C + AMS1117） | 2L / 单面贴片 | **`0`** | **`0.0%`** | **`0.000 mm`** | `221.07 mm` / `34` | **`61.61s`** | `18` 项（**`0` / `0`**） | `_ZP_PWR_VBUS` 局域铜皮、去耦地孔最大 `1.93 mm` | **`100.0%`** |
-| **Case 2** `case_2_stm32_minsys`（STM32F103 + 16MHz 晶振 + ME6211） | 2L / 单面贴片 | **`0`** | **`0.0%`** | `N/A` | `219.29 mm` / `59` | **`68.04s`** | `23` 项（**`0` / `0`**） | 晶振距 `6.14 mm` / 底部跨线 **`0`** / GND 围栏 `9` 孔 | **`100.0%`** |
-| **Case 3** `case_3_multilayer_dual_side`（ME6211 + LM358 + NE555P） | 4L / **双面混装** | **`0`** | **`0.0%`** | `N/A` | `231.42 mm` / `19` | **`48.52s`** | `22` 项（**`0` / `0`**） | 底层镜像丝印、`INNER_2` 3V3 内电层、模拟隔离 `20.99 mm` | **`100.0%`** |
-| **Case 4** `case_4_typec_fuse_power`（Type-C + USBLC6 ESD + 2A PTC） | 2L / **高电流防护链** | **`0`** | **`0.0%`** | **`0.000 mm`** | `234.71 mm` / `38` | **`50.35s`** | `21` 项（**`0` / `0`**） | `VBUS`/`VBUS_PROT` 2A **`DIRECT_CONNECT`** 局域铜皮、`J2`/`J3` 脚位丝印 | **`100.0%`** |
+| 工程案例 | 板层 / 规模 | 原生 DRC | 未布通率 | 差分等长差 | 总走线长 / 过孔 | 施工耗时（脚本） | 去耦地孔最大距 | 丝印实测（碰撞 / 倒置） | 关键物理 DFM 核验 | 约束遵从率 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: |
+| **Case 1** `case_1_usb_uart_power`（USB-C + CH340C） | 2L / 14 器件 | **`0`** | **`0.0%`** | **`0.000 mm`** | `222.59 mm` / `35` | **`52.20s`** (`39.11s`) | **`1.93 mm`** ✅ | `20` 项（**`0` / `0`**） | 正交 `_ZP_PWR_VBUS` 铜皮、`PWR`/`TX` 灯标、`J2` 统一横排 | **`100.0%`** |
+| **Case 2** `case_2_stm32_minsys`（STM32F103 + 16MHz 晶振） | 2L / 17 器件 | **`0`** | **`0.0%`** | `N/A` | `223.60 mm` / `66` | **`40.99s`** (`27.06s`) | **`1.39 mm`** ✅ | `24` 项（**`0` / `0`**） | 晶振距 `6.14 mm` / 底面跨线 **`0`** / 围栏 `11` 孔 / 4 颗 LQFP 腹地扇出孔 | **`100.0%`** |
+| **Case 3** `case_3_multilayer_dual_side`（4L 双面混装） | 4L / 16 器件 | **`0`** | **`0.0%`** | `N/A` | **`154.94 mm`** / `24` | **`39.73s`** (`26.72s`) | **`1.39 mm`** ✅ | `21` 项（**`0` / `0`**） | 双面贴片 + 底层镜像丝印 + `INNER_2` 3V3 内电层 | **`100.0%`** |
+| **Case 4** `case_4_typec_fuse_power`（Type-C + ESD + 2A PTC） | 2L / 15 器件 | **`0`** | **`0.0%`** | **`0.000 mm`** | `232.81 mm` / `40` | **`50.34s`** (`37.23s`) | **`1.39 mm`** ✅ | `22` 项（**`0` / `0`**） | `VBUS`/`VBUS_PROT` 2A **`DIRECT_CONNECT`** 正交双铜皮 | **`100.0%`** |
+| **Case 5** `case_5_oshw_mp1584_buck`（立创开源 `MP1584EN` 3A 降压） | 2L / 19 器件 | **`0`** | **`0.0%`** | `N/A` | **`155.69 mm`** / `37` | **`31.43s`** (`16.71s`) | **`1.61 mm`** ✅ | `27` 项（**`0` / `0`**） | `IN+`/`SW`/`OUT+` 三路 3A **`DIRECT_CONNECT`** 铜皮 + 实时可视化实测 | **`100.0%`** |
+| **Case 6** `case_6_oshw_tb6612_motor`（立创开源 `TB6612` 电机驱动+双稳压） | 4L / **41 器件** | **`0`** | **`0.0%`** | `N/A` | `1546.93 mm` / `106` | **`75.71s`** (`57.89s`) | **`1.39 mm`** ✅ | **`70`** 项（**`0` / `0`**） | `INNER_1=GND`/`INNER_2=5V` + 12 路电源/电机相线 100% 载流达标 + 8 边锁接口 | **`91.7%`** |
 
 ---
 
 ## 六、多模型兼容性与横评矩阵
 
-本项目在 `config/models.yaml` 中统一抽象了 5 家厂商（**Google / DeepSeek / Kimi / OpenAI / GLM**），并在 `EvalReport` 遥测与 `benchmark_summary.csv` 中扩展支持 9 类模型提供商与跨客户端标识（`client`），同时支持客户端原生 Skill 模式与云端 API 模式（`--model <preset>`）。目前已完成 **Google Gemini** 在全部 **4 个基准工程** 上的 `4/4 DRC=0` 物理级实测；配置 `.env` 对应 API Key 或切换 Codex / Claude Code / WorkBuddy 客户端即可一键追加跨厂商横评。
+本项目在 `config/models.yaml` 中统一抽象了 5 家厂商（**Google / DeepSeek / Kimi / OpenAI / GLM**），并在 `EvalReport` 遥测与 `benchmark_summary.csv` 中扩展支持 9 类模型提供商与跨客户端标识（`client`），同时支持客户端原生 Skill 模式与云端 API 模式（`--model <preset>`）。目前已完成 **Google Gemini** 在全部 **6 个真实工程（含 2 个立创开源广场项目）** 上的 `6/6 DRC=0` 物理级实测；配置 `.env` 对应 API Key 或切换 Codex / Claude Code / WorkBuddy 客户端即可一键追加跨厂商横评。
 
 > **#嘉立创EDA AI生态热身赛**

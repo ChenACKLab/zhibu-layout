@@ -1,0 +1,388 @@
+{
+  "schema_version": "1.0",
+  "iteration": 1,
+  "design_rationale": "真实立创开源广场高复杂度 41 器件四层板复现规划（TB6612电机驱动模块带5V/3.3V稳压, oshwhub.com/winsen1/tb6612-motor-drive-module-with-5, CC BY-NC-SA 3.0）：采用 4 层板（TOP / INNER_1=完整GND / INNER_2=5V电源内电层 / BOTTOM），全顶面单面贴片降低 PCBA 成本。西侧布置 12V 电池输入端子 U6、拨动电源开关 SW2 与 PMOS 防反接保护级 U5/C24；西北区紧接 U7 并联供电端子与 RT8289GSP 12V->5V 3A 降压电路（VM 与 BUCK_SW 均采用正交局部电源铜皮+DIRECT_CONNECT）；西南区布置 F1 自恢复保险丝 -> RT9013-33GB 3.3V LDO -> SMBJ3.3A TVS 保护及电源指示灯；中区布置 TB6612FNG 双路 H 桥驱动核心，正北板边直出两路 XH2.54-6P 电机+编码器接口 U8/U9 及滤波电容 C15/C16，正南板边直出 H6 电机控制排针与 H7 编码器排针，东侧板边放置 H5 2x5P 电源扩展排针。对 5 颗未命中本地手册库的器件（U1/U2/U3/U8/U9）均显式按 L3 降级标记人工复核，零编造。",
+  "assembly_policy": {
+    "placement_mode": "DOUBLE_SIDE_ALLOWED",
+    "primary_side": "TOP",
+    "side_overrides": []
+  },
+  "via_policy": {
+    "minimize_vias": true,
+    "max_vias_per_signal_net": 2,
+    "prefer_same_layer_short_nets": true,
+    "ground_pour_layers": ["TOP", "INNER_1", "BOTTOM"]
+  },
+  "zones": [
+    {
+      "zone_id": "Z-IN",
+      "name": "12V Power Input Terminals, Slide Switch & PMOS Reverse-Polarity Protection",
+      "role": "POWER",
+      "board_region": "WEST",
+      "preferred_side": "TOP",
+      "designators": ["U6", "U7", "SW2", "U5", "R9", "R10", "C24"],
+      "adjacent_zones": ["Z-BUCK", "Z-MOTOR"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-BUCK",
+      "name": "RT8289GSP 12V->5V 3A Buck Converter & VBAT ADC Divider",
+      "role": "POWER",
+      "board_region": "NORTH_WEST",
+      "preferred_side": "TOP",
+      "designators": ["U2", "C8", "C12", "C11", "D2", "L2", "C6", "C10", "C7", "C9", "R5", "R3", "R4", "R2", "R6"],
+      "adjacent_zones": ["Z-IN", "Z-LDO", "Z-MOTOR"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-LDO",
+      "name": "5V->3.3V RT9013 LDO, 0.5A PTC Fuse, SMBJ3.3A TVS & Power LED",
+      "role": "POWER",
+      "board_region": "SOUTH_WEST",
+      "preferred_side": "TOP",
+      "designators": ["F1", "U3", "C13", "C14", "U4", "R8", "LED1"],
+      "adjacent_zones": ["Z-BUCK", "Z-IO"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-MOTOR",
+      "name": "TB6612FNG Dual H-Bridge Motor Driver Core & Bulk Decoupling",
+      "role": "DRIVER",
+      "board_region": "CENTER",
+      "preferred_side": "TOP",
+      "designators": ["U1", "C23", "C1", "C5", "R1"],
+      "adjacent_zones": ["Z-IN", "Z-MCONN", "Z-IO", "Z-BUCK"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-MCONN",
+      "name": "Dual Motor + Encoder XH2.54-6P Connectors & Snubber Caps",
+      "role": "INTERFACE",
+      "board_region": "NORTH_EAST",
+      "preferred_side": "TOP",
+      "designators": ["U8", "C15", "U9", "C16"],
+      "adjacent_zones": ["Z-MOTOR", "Z-IO"],
+      "keep_away_from_zones": []
+    },
+    {
+      "zone_id": "Z-IO",
+      "name": "MCU Control Headers (H6/H7) & Power Expansion Header (H5)",
+      "role": "INTERFACE",
+      "board_region": "SOUTH_EAST",
+      "preferred_side": "TOP",
+      "designators": ["H5", "H6", "H7"],
+      "adjacent_zones": ["Z-MOTOR", "Z-LDO", "Z-MCONN"],
+      "keep_away_from_zones": []
+    }
+  ],
+  "edge_locks": [
+    {
+      "designator": "U6",
+      "edge": "WEST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "12V 电池主输入 3.5mm 接线端子锁定西侧板边"
+    },
+    {
+      "designator": "U7",
+      "edge": "WEST",
+      "order_along_edge": 2,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "级联 12V 电源接线端子紧邻 U6 同锁西侧板边，缩短 VIN_RAW 铜皮"
+    },
+    {
+      "designator": "U8",
+      "edge": "NORTH",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "电机 A + 编码器 XH2.54-6P 插座锁定北侧板边朝外直面 TB6612 AO1/AO2"
+    },
+    {
+      "designator": "U9",
+      "edge": "NORTH",
+      "order_along_edge": 2,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "电机 B + 编码器 XH2.54-6P 插座锁定北侧板边朝外直面 TB6612 BO1/BO2"
+    },
+    {
+      "designator": "SW2",
+      "edge": "EAST",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "主电源拨动开关锁定东侧板边靠北，避免与西边双电源端子干涉且方便侧面拨动"
+    },
+    {
+      "designator": "H5",
+      "edge": "EAST",
+      "order_along_edge": 2,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "2x5P 电源扩展排针锁定东侧板边靠南便于引出 5V/3.3V/VM"
+    },
+    {
+      "designator": "H6",
+      "edge": "SOUTH",
+      "order_along_edge": 1,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "1x7P 电机 PWM/方向控制排针锁定南侧板边直面 TB6612 控制引脚"
+    },
+    {
+      "designator": "H7",
+      "edge": "SOUTH",
+      "order_along_edge": 2,
+      "side": "TOP",
+      "facing": "OUTWARD",
+      "flush_to_edge": true,
+      "rationale": "1x7P 编码器与逻辑供电排针锁定南侧板边朝外"
+    }
+  ],
+  "decoupling_pairings": [
+    {
+      "capacitor_designator": "C1",
+      "target_ic_designator": "U1",
+      "target_power_net": "VM",
+      "target_pin_numbers": ["13", "14", "24"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C5",
+      "target_ic_designator": "U1",
+      "target_power_net": "5V",
+      "target_pin_numbers": ["20"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C8",
+      "target_ic_designator": "U2",
+      "target_power_net": "VM",
+      "target_pin_numbers": ["7"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 4.0,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C12",
+      "target_ic_designator": "U2",
+      "target_power_net": "VM",
+      "target_pin_numbers": ["7"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 5.5,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C13",
+      "target_ic_designator": "U3",
+      "target_power_net": "5V_LDO",
+      "target_pin_numbers": ["1"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.5,
+      "priority": "P0"
+    },
+    {
+      "capacitor_designator": "C14",
+      "target_ic_designator": "U3",
+      "target_power_net": "3V3",
+      "target_pin_numbers": ["5"],
+      "preferred_side": "NEAREST_PIN",
+      "max_distance_mm": 3.5,
+      "priority": "P0"
+    }
+  ],
+  "proximity_groups": [
+    {
+      "group_id": "PG-BUCK-SW",
+      "anchor_designator": "U2",
+      "member_designators": ["C11", "D2", "L2", "C6", "R3", "R4", "R5"],
+      "max_radius_mm": 9.0,
+      "same_side_required": true,
+      "reason": "RT8289GSP 12V->5V 3A 开关降压环路（SW/BST/SS54/10uH电感/输出滤波电容及反馈分压）紧凑布置"
+    },
+    {
+      "group_id": "PG-LDO-PROT",
+      "anchor_designator": "U3",
+      "member_designators": ["F1", "U4", "R8", "LED1"],
+      "max_radius_mm": 9.0,
+      "same_side_required": true,
+      "reason": "3.3V LDO 保护链（0.5A PTC -> RT9013 -> SMBJ3.3A TVS -> PWR LED）紧凑闭环"
+    },
+    {
+      "group_id": "PG-PMOS-IN",
+      "anchor_designator": "U5",
+      "member_designators": ["R9", "R10", "C24"],
+      "max_radius_mm": 8.5,
+      "same_side_required": true,
+      "reason": "PMOS 防反接栅极偏置与输入储能电容紧贴 U5"
+    }
+  ],
+  "ordered_chains": [
+    {
+      "chain_id": "PC-PWR-ENTRY",
+      "kind": "POWER_ENTRY",
+      "designators": ["U6", "SW2", "U5", "C24", "U2", "L2"],
+      "rationale": "12V 大电流入口严格按 端子 -> 拨动开关 -> PMOS防反接 -> 220uF储能 -> 5V降压IC -> 10uH电感 顺序展开"
+    },
+    {
+      "chain_id": "PC-3V3-LDO",
+      "kind": "POWER_ENTRY",
+      "designators": ["F1", "C13", "U3", "C14", "U4"],
+      "rationale": "5V->3.3V 经 PTC 自恢复保险丝、RT9013 稳压与 SMBJ3.3A TVS 钳位防护依次排布"
+    }
+  ],
+  "power_delivery_plan": [
+    {
+      "net_name": "VIN_RAW",
+      "expected_current_a": 2.5,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["U6", "U7", "SW2"],
+      "rationale": "12V 电池输入端子至电源开关采用高优先级局部电源铜皮叠加 DIRECT_CONNECT"
+    },
+    {
+      "net_name": "VM_SW",
+      "expected_current_a": 2.5,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["SW2", "U5"],
+      "rationale": "开关至 PMOS 漏极短直大电流通道"
+    },
+    {
+      "net_name": "VM",
+      "expected_current_a": 2.5,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["U5", "C24", "U2", "C23", "U1"],
+      "rationale": "12V 电机驱动与降压主母线采用正交局部电源铜皮叠加 DIRECT_CONNECT"
+    },
+    {
+      "net_name": "BUCK_SW",
+      "expected_current_a": 2.5,
+      "preferred_carrier": "LOCAL_COPPER_POUR",
+      "pour_anchor_designators": ["U2", "D2", "L2"],
+      "rationale": "RT8289GSP 3A 高频开关节点采用紧凑低感局部铜皮"
+    },
+    {
+      "net_name": "5V",
+      "expected_current_a": 2.0,
+      "preferred_carrier": "INNER_PLANE",
+      "pour_anchor_designators": ["L2", "C6", "C10", "U1", "F1", "H5"],
+      "rationale": "4 层板专用 INNER_2 内电层（含 20H 缩进）承载全局 5V 供电网络"
+    },
+    {
+      "net_name": "5V_LDO",
+      "expected_current_a": 0.5,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["F1", "C13", "U3"],
+      "rationale": "0.5A PTC 保险丝后级至 RT9013 输入端加粗走线"
+    },
+    {
+      "net_name": "3V3",
+      "expected_current_a": 0.5,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U3", "C14", "U4", "H5", "H7"],
+      "rationale": "3.3V 稳压与编码器供电按 IPC-2152 加粗主干走线"
+    },
+    {
+      "net_name": "VBAT_ADC",
+      "expected_current_a": 0.1,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["R2", "R6", "H5"],
+      "rationale": "电池电压采样分压微电流信号线"
+    },
+    {
+      "net_name": "AO1",
+      "expected_current_a": 1.2,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U1", "C15", "U8"],
+      "rationale": "TB6612 电机 A 相线 1.2A 大电流加粗主干 + SSOP-24 自动颈缩"
+    },
+    {
+      "net_name": "AO2",
+      "expected_current_a": 1.2,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U1", "C15", "U8"],
+      "rationale": "TB6612 电机 A 相线 1.2A 大电流加粗主干 + SSOP-24 自动颈缩"
+    },
+    {
+      "net_name": "BO1",
+      "expected_current_a": 1.2,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U1", "C16", "U9"],
+      "rationale": "TB6612 电机 B 相线 1.2A 大电流加粗主干 + SSOP-24 自动颈缩"
+    },
+    {
+      "net_name": "BO2",
+      "expected_current_a": 1.2,
+      "preferred_carrier": "TRUNK_WITH_NECKDOWN",
+      "pour_anchor_designators": ["U1", "C16", "U9"],
+      "rationale": "TB6612 电机 B 相线 1.2A 大电流加粗主干 + SSOP-24 自动颈缩"
+    }
+  ],
+  "crystal_protections": [],
+  "power_routing_order": "JOINT_WITH_CLASS_RULES",
+  "routing_priorities": [
+    {
+      "rank": 1,
+      "net_or_pair": "BUCK_SW",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.8,
+      "avoid_vias": true,
+      "notes": "Buck 高频开关节点同层宽铜皮短直互连"
+    },
+    {
+      "rank": 2,
+      "net_or_pair": "VM",
+      "kind": "POWER",
+      "preferred_layers": ["TOP"],
+      "min_width_mm": 0.8,
+      "avoid_vias": false,
+      "notes": "12V 电机驱动主母线宽铜皮供电"
+    },
+    {
+      "rank": 3,
+      "net_or_pair": "5V",
+      "kind": "POWER",
+      "preferred_layers": ["INNER_2", "TOP"],
+      "min_width_mm": 0.5,
+      "avoid_vias": false,
+      "notes": "通过 INNER_2 完整内电层低阻供电"
+    },
+    {
+      "rank": 4,
+      "net_or_pair": "AO1",
+      "kind": "POWER",
+      "preferred_layers": ["TOP", "BOTTOM"],
+      "min_width_mm": 0.5,
+      "avoid_vias": false,
+      "notes": "电机 A 输出大电流加粗走线直连 U8"
+    }
+  ],
+  "constraint_responses": [
+    {"constraint_id": "C-001", "status": "HONORED", "action_taken": "为 TB6612/RT8289/RT9013 全部核心去耦电容配置近脚吸附与 Stage-1.5 锁定 GND 回流过孔"},
+    {"constraint_id": "C-002", "status": "HONORED", "action_taken": "全部 8 个外部接口（U6/SW2@西, U7/U8/U9@北, H5@东, H6/H7@南）锁定板边朝外"},
+    {"constraint_id": "C-003", "status": "HONORED", "action_taken": "Legalizer 强制避让四角 4 个 M3 安装孔禁布圆"},
+    {"constraint_id": "C-004", "status": "HONORED", "action_taken": "RT8289 与 RT9013 输入输出滤波电容紧耦合布局并按 IPC-2152 严算载流"},
+    {"constraint_id": "C-005", "status": "HONORED", "action_taken": "4 层板配置 DOUBLE_SIDE_ALLOWED 并优选全顶面贴片控制 PCBA 工艺成本"},
+    {"constraint_id": "C-006", "status": "HONORED", "action_taken": "配置 TOP/INNER_1/BOTTOM 完整 GND 参考地平面与 INNER_2 5V 电源内电层"},
+    {"constraint_id": "C-007", "status": "HONORED", "action_taken": "按西入-北电机-南控制-东扩展拓扑解开飞线，降低信号过孔数量"},
+    {"constraint_id": "C-008", "status": "DEFERRED_TO_HUMAN", "action_taken": "U1(TB6612FNG, C141517) 未命中本地手册库，按 L3 通用 H 桥大电流加粗与多点接地过孔执行并标记人工复核"},
+    {"constraint_id": "C-009", "status": "DEFERRED_TO_HUMAN", "action_taken": "U2(RT8289GSP, C39202) 未命中本地手册库，按 L3 通用开关降压紧凑 SW 环路与散热接地执行并标记人工复核"},
+    {"constraint_id": "C-010", "status": "DEFERRED_TO_HUMAN", "action_taken": "U3(RT9013-33GB, C47773) 未命中本地手册库，按 L3 通用 LDO 输入输出紧耦合去耦执行并标记人工复核"},
+    {"constraint_id": "C-011", "status": "DEFERRED_TO_HUMAN", "action_taken": "U8(XH2.54-6P, C7429645) 未命中本地手册库，按 L3 通用板边朝外接插件原则执行并标记人工复核"},
+    {"constraint_id": "C-012", "status": "DEFERRED_TO_HUMAN", "action_taken": "U9(XH2.54-6P, C7429645) 未命中本地手册库，按 L3 通用板边朝外接插件原则执行并标记人工复核"}
+  ]
+}

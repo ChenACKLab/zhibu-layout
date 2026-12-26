@@ -150,8 +150,14 @@ def _infer_expected_current(
         return (0.8, "ic_rating_ams1117_800mA")
     if "ME6211" in comp_text or "XC6206" in comp_text:
         return (0.5, "ic_rating_ldo_500mA")
-    if any(k in comp_text for k in ("BUCK", "MP1584", "MP2315", "TPS54", "SY80", "LM2596")):
+    if any(k in comp_text for k in ("MP1584", "RT8289")):
+        return (3.0, "ic_rating_buck_3A")
+    if any(k in comp_text for k in ("BUCK", "MP2315", "TPS54", "SY80", "LM2596")):
         return (2.0, "ic_rating_buck_2A")
+    if "TB6612" in comp_text and upper in {"VM", "VCC", "12V", "VIN", "IN+"}:
+        return (1.5, "ic_rating_motor_driver_1_5A")
+    if upper in {"IN+", "OUT+", "VM"}:
+        return (2.0, "power_bus_default_2A")
     if upper in {"VIN", "VBAT", "12V", "24V", "5V"}:
         return (1.0, "power_input_default_1A")
     return (0.5, "power_rail_default_500mA")
@@ -176,7 +182,7 @@ def compute_power_net_plans(
 
     results: list[PowerNetPlan] = []
     for net in context.nets:
-        if net.net_type != "POWER":
+        if net.net_type != "POWER" and net.name not in dir_map:
             continue
 
         # Collect all (component, pin) attached to this power net

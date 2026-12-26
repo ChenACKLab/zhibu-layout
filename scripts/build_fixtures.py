@@ -449,6 +449,367 @@ FIXTURE_SPECS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "case_5_oshw_mp1584_buck": {
+        "description": "立创开源广场真实原理图复现：DC-DC降压模块_MP1584EN (https://oshwhub.com/264xry/dc-dc-jiang-ya-mo-kuai-_mp1584en, Author: 264xry, GPL 3.0; 2层板, 44x28mm, 3A开关降压+4xM3安装孔)",
+        "copper_layers": 2,
+        "board_width_mm": 44.0,
+        "board_height_mm": 28.0,
+        "mounting_holes_mm": [
+            {"name": "MH1", "x_mm": 3.2, "y_mm": 3.2, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+            {"name": "MH2", "x_mm": 40.8, "y_mm": 3.2, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+            {"name": "MH3", "x_mm": 40.8, "y_mm": 24.8, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+            {"name": "MH4", "x_mm": 3.2, "y_mm": 24.8, "drill_mm": 3.0, "pad_mm": 5.2, "net": "GND"},
+        ],
+        "diff_pairs": [],
+        "components": [
+            # Cluster 1 (Left): Power Input Headers & Bulk/HF Decoupling
+            {
+                "designator": "H1", "lcsc": "C2905434", "sch_x": 100, "sch_y": 540,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 22.0, "rot": 90, "layer": 1},
+                "pins": {"1": "IN+", "2": "IN+"},
+            },
+            {
+                "designator": "H3", "lcsc": "C2905434", "sch_x": 100, "sch_y": 380,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 6.0, "rot": 90, "layer": 1},
+                "pins": {"1": "GND", "2": "GND"},
+            },
+            {
+                "designator": "C2", "lcsc": "C13585", "sch_x": 220, "sch_y": 480,
+                "init_pcb": {"x_mm": 34.0, "y_mm": 20.0, "rot": 0, "layer": 1},
+                "pins": {"1": "IN+", "2": "GND"},
+            },
+            {
+                "designator": "C3", "lcsc": "C14663", "sch_x": 300, "sch_y": 480,
+                "init_pcb": {"x_mm": 34.0, "y_mm": 16.0, "rot": 0, "layer": 1},
+                "pins": {"1": "IN+", "2": "GND"},
+            },
+            # Cluster 2 (Center): MP1584EN 3A Switching Buck Stage + Bootstrap + Catch Diode + Power Inductor
+            {
+                "designator": "U1", "lcsc": "C15051", "sch_x": 540, "sch_y": 480,
+                "init_pcb": {"x_mm": 14.0, "y_mm": 14.0, "rot": 180, "layer": 1},
+                "pins": {
+                    "1": "SW", "2": "EN", "3": "COMP", "4": "FB",
+                    "5": "GND", "6": "FREQ", "7": "IN+", "8": "BST", "9": "GND",
+                },
+            },
+            {
+                "designator": "C1", "lcsc": "C14663", "sch_x": 640, "sch_y": 560,
+                "init_pcb": {"x_mm": 10.0, "y_mm": 22.0, "rot": 90, "layer": 1},
+                "pins": {"1": "BST", "2": "SW"},
+            },
+            {
+                "designator": "D1", "lcsc": "C8678", "sch_x": 680, "sch_y": 420,
+                "init_pcb": {"x_mm": 14.0, "y_mm": 6.0, "rot": 0, "layer": 1},
+                "pins": {"1": "SW", "2": "GND"},
+            },
+            {
+                "designator": "L1", "lcsc": "C207840", "sch_x": 820, "sch_y": 500,
+                "init_pcb": {"x_mm": 22.0, "y_mm": 14.0, "rot": 90, "layer": 1},
+                "pins": {"1": "SW", "2": "OUT+"},
+            },
+            # Cluster 3 (Bottom-Center): EN, FREQ, COMP RC & FB Voltage Trimmer Divider
+            {
+                "designator": "R1", "lcsc": "C25803", "sch_x": 420, "sch_y": 320,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "IN+", "2": "EN"},
+            },
+            {
+                "designator": "R3", "lcsc": "C25803", "sch_x": 420, "sch_y": 240,
+                "init_pcb": {"x_mm": 36.0, "y_mm": 8.0, "rot": 0, "layer": 1},
+                "pins": {"1": "EN", "2": "GND"},
+            },
+            {
+                "designator": "R5", "lcsc": "C25803", "sch_x": 500, "sch_y": 240,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 12.0, "rot": 0, "layer": 1},
+                "pins": {"1": "FREQ", "2": "GND"},
+            },
+            {
+                "designator": "C6", "lcsc": "C14665", "sch_x": 580, "sch_y": 320,
+                "init_pcb": {"x_mm": 36.0, "y_mm": 12.0, "rot": 0, "layer": 1},
+                "pins": {"1": "COMP", "2": "COMP_RC"},
+            },
+            {
+                "designator": "R6", "lcsc": "C25803", "sch_x": 580, "sch_y": 240,
+                "init_pcb": {"x_mm": 28.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "COMP_RC", "2": "GND"},
+            },
+            {
+                "designator": "R2", "lcsc": "C128551", "sch_x": 720, "sch_y": 300,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "OUT+", "2": "FB", "3": "FB"},
+            },
+            {
+                "designator": "R4", "lcsc": "C25981", "sch_x": 720, "sch_y": 200,
+                "init_pcb": {"x_mm": 28.0, "y_mm": 12.0, "rot": 0, "layer": 1},
+                "pins": {"1": "FB", "2": "GND"},
+            },
+            # Cluster 4 (Right): Output Filter Caps & Output Headers
+            {
+                "designator": "C5", "lcsc": "C13585", "sch_x": 960, "sch_y": 480,
+                "init_pcb": {"x_mm": 10.0, "y_mm": 18.0, "rot": 0, "layer": 1},
+                "pins": {"1": "OUT+", "2": "GND"},
+            },
+            {
+                "designator": "C4", "lcsc": "C14663", "sch_x": 1040, "sch_y": 480,
+                "init_pcb": {"x_mm": 10.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {"1": "OUT+", "2": "GND"},
+            },
+            {
+                "designator": "H2", "lcsc": "C2905434", "sch_x": 1160, "sch_y": 540,
+                "init_pcb": {"x_mm": 18.0, "y_mm": 22.0, "rot": 90, "layer": 1},
+                "pins": {"1": "OUT+", "2": "OUT+"},
+            },
+            {
+                "designator": "H4", "lcsc": "C2905434", "sch_x": 1160, "sch_y": 380,
+                "init_pcb": {"x_mm": 18.0, "y_mm": 6.0, "rot": 90, "layer": 1},
+                "pins": {"1": "GND", "2": "GND"},
+            },
+        ],
+    },
+    "case_6_oshw_tb6612_motor": {
+        "description": "立创开源广场真实原理图复现：TB6612电机驱动模块（带5V、3.3V稳压）(https://oshwhub.com/winsen1/tb6612-motor-drive-module-with-5, Author: winsen1, CC BY-NC-SA 3.0; 4层板, 64x48mm, 41器件)",
+        "copper_layers": 4,
+        "board_width_mm": 64.0,
+        "board_height_mm": 48.0,
+        "mounting_holes_mm": [
+            {"name": "MH1", "x_mm": 3.5, "y_mm": 3.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "MH2", "x_mm": 60.5, "y_mm": 3.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "MH3", "x_mm": 60.5, "y_mm": 44.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+            {"name": "MH4", "x_mm": 3.5, "y_mm": 44.5, "drill_mm": 3.2, "pad_mm": 5.5, "net": "GND"},
+        ],
+        "diff_pairs": [],
+        "components": [
+            # Block 1: Input Screw Terminals, Power Switch, PMOS Reverse-Polarity & Bulk Cap
+            {
+                "designator": "U6", "lcsc": "C695629", "sch_x": 100, "sch_y": 760,
+                "init_pcb": {"x_mm": 30.0, "y_mm": 36.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN_RAW", "2": "GND"},
+            },
+            {
+                "designator": "U7", "lcsc": "C695629", "sch_x": 100, "sch_y": 640,
+                "init_pcb": {"x_mm": 38.0, "y_mm": 36.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN_RAW", "2": "GND"},
+            },
+            {
+                "designator": "SW2", "lcsc": "C319010", "sch_x": 220, "sch_y": 720,
+                "init_pcb": {"x_mm": 48.0, "y_mm": 36.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VIN_RAW", "2": "VM_SW", "4": "GND", "5": "GND"},
+            },
+            {
+                "designator": "U5", "lcsc": "C5273032", "sch_x": 340, "sch_y": 720,
+                "init_pcb": {"x_mm": 22.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "PMOS_G", "2": "VM", "3": "VM_SW"},
+            },
+            {
+                "designator": "R9", "lcsc": "C17414", "sch_x": 340, "sch_y": 620,
+                "init_pcb": {"x_mm": 26.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "PMOS_G"},
+            },
+            {
+                "designator": "R10", "lcsc": "C17414", "sch_x": 420, "sch_y": 620,
+                "init_pcb": {"x_mm": 30.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "PMOS_G", "2": "GND"},
+            },
+            {
+                "designator": "C24", "lcsc": "C2918361", "sch_x": 440, "sch_y": 740,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 36.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "GND"},
+            },
+            # Block 2: 12V -> 5V 3A Buck (RT8289GSP) + ADC Voltage Divider
+            {
+                "designator": "U2", "lcsc": "C39202", "sch_x": 700, "sch_y": 740,
+                "init_pcb": {"x_mm": 22.0, "y_mm": 18.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "BUCK_BST", "4": "BUCK_FB", "5": "BUCK_EN",
+                    "6": "GND", "7": "VM", "8": "BUCK_SW", "9": "GND",
+                },
+            },
+            {
+                "designator": "C8", "lcsc": "C1779", "sch_x": 580, "sch_y": 740,
+                "init_pcb": {"x_mm": 34.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "GND"},
+            },
+            {
+                "designator": "C12", "lcsc": "C1779", "sch_x": 580, "sch_y": 660,
+                "init_pcb": {"x_mm": 38.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "GND"},
+            },
+            {
+                "designator": "C11", "lcsc": "C1710", "sch_x": 780, "sch_y": 820,
+                "init_pcb": {"x_mm": 42.0, "y_mm": 28.0, "rot": 0, "layer": 1},
+                "pins": {"1": "BUCK_BST", "2": "BUCK_SW"},
+            },
+            {
+                "designator": "D2", "lcsc": "C22452", "sch_x": 820, "sch_y": 680,
+                "init_pcb": {"x_mm": 48.0, "y_mm": 26.0, "rot": 0, "layer": 1},
+                "pins": {"1": "GND", "2": "BUCK_SW"},
+            },
+            {
+                "designator": "L2", "lcsc": "C167223", "sch_x": 920, "sch_y": 760,
+                "init_pcb": {"x_mm": 32.0, "y_mm": 18.0, "rot": 0, "layer": 1},
+                "pins": {"1": "BUCK_SW", "2": "5V"},
+            },
+            {
+                "designator": "C6", "lcsc": "C16780", "sch_x": 1020, "sch_y": 760,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 24.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "GND"},
+            },
+            {
+                "designator": "C10", "lcsc": "C16780", "sch_x": 1080, "sch_y": 760,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 24.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "GND"},
+            },
+            {
+                "designator": "C7", "lcsc": "C45783", "sch_x": 1020, "sch_y": 680,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 20.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "GND"},
+            },
+            {
+                "designator": "C9", "lcsc": "C45783", "sch_x": 1080, "sch_y": 680,
+                "init_pcb": {"x_mm": 16.0, "y_mm": 20.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "GND"},
+            },
+            {
+                "designator": "R5", "lcsc": "C17414", "sch_x": 640, "sch_y": 620,
+                "init_pcb": {"x_mm": 46.0, "y_mm": 18.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "BUCK_EN"},
+            },
+            {
+                "designator": "R3", "lcsc": "C17414", "sch_x": 740, "sch_y": 620,
+                "init_pcb": {"x_mm": 50.0, "y_mm": 18.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "BUCK_FB"},
+            },
+            {
+                "designator": "R4", "lcsc": "C26010", "sch_x": 740, "sch_y": 540,
+                "init_pcb": {"x_mm": 54.0, "y_mm": 18.0, "rot": 0, "layer": 1},
+                "pins": {"1": "BUCK_FB", "2": "GND"},
+            },
+            {
+                "designator": "R2", "lcsc": "C17414", "sch_x": 540, "sch_y": 540,
+                "init_pcb": {"x_mm": 46.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "VBAT_ADC"},
+            },
+            {
+                "designator": "R6", "lcsc": "C17772", "sch_x": 540, "sch_y": 460,
+                "init_pcb": {"x_mm": 50.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VBAT_ADC", "2": "GND"},
+            },
+            {
+                "designator": "R1", "lcsc": "C17513", "sch_x": 860, "sch_y": 540,
+                "init_pcb": {"x_mm": 54.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "STBY"},
+            },
+            # Block 3: 5V -> 3.3V LDO (RT9013-33GB) + 0.5A PTC Fuse + SMBJ3.3A TVS + PWR LED
+            {
+                "designator": "F1", "lcsc": "C883108", "sch_x": 120, "sch_y": 320,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 14.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "5V_LDO"},
+            },
+            {
+                "designator": "U3", "lcsc": "C47773", "sch_x": 240, "sch_y": 320,
+                "init_pcb": {"x_mm": 18.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V_LDO", "2": "GND", "3": "5V_LDO", "5": "3V3"},
+            },
+            {
+                "designator": "C13", "lcsc": "C28323", "sch_x": 180, "sch_y": 240,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V_LDO", "2": "GND"},
+            },
+            {
+                "designator": "C14", "lcsc": "C28323", "sch_x": 320, "sch_y": 240,
+                "init_pcb": {"x_mm": 28.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            {
+                "designator": "U4", "lcsc": "C2917865", "sch_x": 400, "sch_y": 320,
+                "init_pcb": {"x_mm": 34.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "GND"},
+            },
+            {
+                "designator": "R8", "lcsc": "C17513", "sch_x": 480, "sch_y": 320,
+                "init_pcb": {"x_mm": 40.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "3V3", "2": "LED_PWR_A"},
+            },
+            {
+                "designator": "LED1", "lcsc": "C34499", "sch_x": 540, "sch_y": 320,
+                "init_pcb": {"x_mm": 44.0, "y_mm": 10.0, "rot": 0, "layer": 1},
+                "pins": {"1": "LED_PWR_A", "2": "GND"},
+            },
+            # Block 4: Dual H-Bridge Motor Driver (TB6612FNG) + Bulk & Decoupling Caps
+            {
+                "designator": "U1", "lcsc": "C141517", "sch_x": 860, "sch_y": 300,
+                "init_pcb": {"x_mm": 40.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "AO1", "2": "AO1", "3": "GND", "4": "GND",
+                    "5": "AO2", "6": "AO2", "7": "BO2", "8": "BO2",
+                    "9": "GND", "10": "GND", "11": "BO1", "12": "BO1",
+                    "13": "VM", "14": "VM", "15": "PWMB", "16": "BIN2",
+                    "17": "BIN1", "18": "GND", "19": "STBY", "20": "5V",
+                    "21": "AIN1", "22": "AIN2", "23": "PWMA", "24": "VM",
+                },
+            },
+            {
+                "designator": "C23", "lcsc": "C2918361", "sch_x": 740, "sch_y": 200,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 36.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "GND"},
+            },
+            {
+                "designator": "C1", "lcsc": "C49678", "sch_x": 820, "sch_y": 160,
+                "init_pcb": {"x_mm": 46.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "VM", "2": "GND"},
+            },
+            {
+                "designator": "C5", "lcsc": "C49678", "sch_x": 900, "sch_y": 160,
+                "init_pcb": {"x_mm": 50.0, "y_mm": 22.0, "rot": 0, "layer": 1},
+                "pins": {"1": "5V", "2": "GND"},
+            },
+            # Block 5: Motor XH2.54 Connectors, Snubbers & Power/Control Pin Headers
+            {
+                "designator": "U8", "lcsc": "C7429645", "sch_x": 1220, "sch_y": 540,
+                "init_pcb": {"x_mm": 24.0, "y_mm": 42.0, "rot": 0, "layer": 1},
+                "pins": {"1": "AO1", "2": "GND", "3": "E1A", "4": "E1B", "5": "3V3", "6": "AO2"},
+            },
+            {
+                "designator": "C15", "lcsc": "C49678", "sch_x": 1140, "sch_y": 540,
+                "init_pcb": {"x_mm": 36.0, "y_mm": 42.0, "rot": 0, "layer": 1},
+                "pins": {"1": "AO1", "2": "AO2"},
+            },
+            {
+                "designator": "U9", "lcsc": "C7429645", "sch_x": 1220, "sch_y": 360,
+                "init_pcb": {"x_mm": 48.0, "y_mm": 42.0, "rot": 0, "layer": 1},
+                "pins": {"1": "BO1", "2": "GND", "3": "E2A", "4": "E2B", "5": "3V3", "6": "BO2"},
+            },
+            {
+                "designator": "C16", "lcsc": "C49678", "sch_x": 1140, "sch_y": 360,
+                "init_pcb": {"x_mm": 56.0, "y_mm": 34.0, "rot": 0, "layer": 1},
+                "pins": {"1": "BO1", "2": "BO2"},
+            },
+            {
+                "designator": "H5", "lcsc": "C92270", "sch_x": 1220, "sch_y": 760,
+                "init_pcb": {"x_mm": 12.0, "y_mm": 30.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "5V", "2": "5V", "3": "3V3", "4": "3V3", "5": "GND",
+                    "6": "GND", "7": "VM", "8": "GND", "9": "VBAT_ADC", "10": "GND",
+                },
+            },
+            {
+                "designator": "H6", "lcsc": "C124418", "sch_x": 1220, "sch_y": 200,
+                "init_pcb": {"x_mm": 22.0, "y_mm": 6.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "PWMA", "2": "AIN1", "3": "AIN2", "4": "STBY",
+                    "5": "BIN1", "6": "BIN2", "7": "PWMB",
+                },
+            },
+            {
+                "designator": "H7", "lcsc": "C124418", "sch_x": 1220, "sch_y": 80,
+                "init_pcb": {"x_mm": 46.0, "y_mm": 6.0, "rot": 0, "layer": 1},
+                "pins": {
+                    "1": "E1A", "2": "E1B", "3": "E2A", "4": "E2B",
+                    "5": "3V3", "6": "5V", "7": "GND",
+                },
+            },
+        ],
+    },
 }
 
 BUILD_JS = r"""

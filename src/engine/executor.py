@@ -175,6 +175,7 @@ def _build_engine_and_staged_plan(
         diff_nets.add(dp.pos_net)
         diff_nets.add(dp.neg_net)
 
+    planned_power_names = {p.net_name for p in power_plans}
     stage1_nets: list[str] = []
     power_nets: list[str] = []
     signal_nets: list[str] = []
@@ -186,30 +187,42 @@ def _build_engine_and_staged_plan(
         all_non_gnd.append(n.name)
         if n.name in diff_nets or n.net_type in {"DIFF", "CLOCK", "ANALOG"}:
             stage1_nets.append(n.name)
-        elif n.net_type == "POWER":
+        elif n.net_type == "POWER" or n.name in planned_power_names:
             power_nets.append(n.name)
         else:
             signal_nets.append(n.name)
+
+    # On 4-layer boards (TOP / INNER_1=GND / INNER_2=POWER / BOTTOM), confine ULTRA_FAST tracks
+    # strictly to outer signal layers [1, 2] so inner reference/power planes stay 100% unbroken!
+    is_4l_plane_stackup = context.stackup.copper_layer_count == 4
+    route_layers_4l = [1, 2]
 
     # Strictly calculated per-power-net classes (pad-bounded + IPC-2152!)
     power_classes: list[dict[str, Any]] = []
     power_rule_nets: list[dict[str, Any]] = []
     pad_connections: dict[str, str] = {}
     for idx, pspec in enumerate(power_plans):
-        power_classes.append(
-            {
-                "name": f"ZP_PWR_{pspec.net_name}",
-                "nets": [pspec.net_name],
-                "widths": pspec.widths_mil,
-                "neck": pspec.neck_mil,
-                "priority": max(70, 100 - idx * 5),
-                "viaCost": max(10, base_via_cost - 6),
-            }
-        )
+        p_cls: dict[str, Any] = {
+            "name": f"ZP_PWR_{pspec.net_name}",
+            "nets": [pspec.net_name],
+            "widths": pspec.widths_mil,
+            "neck": pspec.neck_mil,
+            "priority": max(70, 100 - idx * 5),
+            "viaCost": max(10, base_via_cost - 6),
+        }
+        if is_4l_plane_stackup:
+            p_cls["layers"] = route_layers_4l
+        power_classes.append(p_cls)
+        # On 4+ layer boards, cap native Track.defaultValue at <= 92% of min_pad_escape_mm so
+        # native DRC & fallback FASTER never deadlock on fine-pitch 0.5-0.65mm IC pins.
+        native_trunk_mm = pspec.trunk_width_mm
+        if context.stackup.copper_layer_count >= 4:
+            safe_4l_default = max(pspec.neck_mm, round(pspec.min_pad_escape_mm * 0.92, 4))
+            native_trunk_mm = min(pspec.trunk_width_mm, safe_4l_default)
         power_rule_nets.append(
             {
                 "netName": pspec.net_name,
-                "trunkMm": pspec.trunk_width_mm,
+                "trunkMm": native_trunk_mm,
                 "neckMm": pspec.neck_mm,
             }
         )
@@ -255,16 +268,17 @@ def _build_engine_and_staged_plan(
             }
         )
 
-    signal_classes = [
-        {
-            "name": "ZP_SIGNAL",
-            "nets": ["*"],
-            "width": sig_w_mil,
-            "neck": 6.0,
-            "priority": 50,
-            "viaCost": base_via_cost,
-        }
-    ]
+    sig_cls: dict[str, Any] = {
+        "name": "ZP_SIGNAL",
+        "nets": ["*"],
+        "width": sig_w_mil,
+        "neck": 6.0,
+        "priority": 50,
+        "viaCost": base_via_cost,
+    }
+    if is_4l_plane_stackup:
+        sig_cls["layers"] = route_layers_4l
+    signal_classes = [sig_cls]
 
     extra_pairs: list[dict[str, str]] = []
     pair_classes: list[dict[str, Any]] = []
@@ -313,7 +327,7 @@ def _build_engine_and_staged_plan(
     effective_order = plan.power_routing_order if plan.power_routing_order is not None else profile_order
 
     staged_plan: dict[str, Any] = {
-        "enabled": context.stackup.copper_layer_count <= 2,
+        "enabled": context.stackup.copper_layer_count <= 4,
         "powerRoutingOrder": effective_order,
         "allNonGndNets": all_non_gnd,
         "stage1Nets": stage1_nets,
@@ -419,7 +433,22 @@ class LayoutEngineExecutor:
             )
 
         effective_router_mode = "export_dsn" if use_freerouting else ("none" if router_preference == "none" else "builtin")
-        route_optimization = 0 if context.stackup.copper_layer_count >= 4 else 2
+        # Smart stackup-aware router selection:
+        # - 2L boards: ULTRA_FAST (2) staged pipeline
+        # - 4L dual-side small/medium boards (<= 24 comps with BOTTOM SMD): FASTER (0) handles dual-side SMD + THT seamlessly
+        # - 4L single-side or dense (> 24 comps) boards: ULTRA_FAST (2) confined to [1, 2] (15x faster + full width ladders + unbroken inner planes!)
+        # - 6+L boards with inner signal layers: FASTER (0)
+        has_bottom_smd = any(
+            p.layer == "BOTTOM" and cat_by_des.get(p.designator) != "MOUNTING"
+            for p in legalized.placements.values()
+        )
+        use_faster_4l = (
+            context.stackup.copper_layer_count >= 6
+            or (context.stackup.copper_layer_count == 4 and has_bottom_smd and len(context.components) <= 24)
+        )
+        route_optimization = 0 if use_faster_4l else 2
+        if use_faster_4l:
+            staged_plan["enabled"] = False
 
         out_dir = Path(output_project_dir).resolve()
         _, src_eprj3 = resolve_eprj3_entry(project_path)
