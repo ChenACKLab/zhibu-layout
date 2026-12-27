@@ -1,8 +1,8 @@
-# 智布 Layout（ZonePilot / `zhibu-layout`）工作交接与续作清单
+# 智布 Layout（ZonePilot / `zhibu-layout`）工作交接与续作文档
 
-> **生成时间**：2026-12-25  
-> **适用对象**：新开对话的 AI Agent（Antigravity / Codex / WorkBuddy / Claude Code）或项目维护者  
-> **建议用法**：开启全新干净对话后，先完整阅读本文件即可零损耗衔接开发，无需回翻冗长历史上下文。
+> **更新时间**：2026-12-27  
+> **适用对象**：新开对话的 AI Agent（Antigravity / Codex / Claude Code / Cursor / WorkBuddy / Gemini CLI）或项目维护者  
+> **建议用法**：开启全新干净对话后，先阅读本文件（本地带个人云端工程索引的完整会话版位于 gitignored 路径 `out/HANDOFF.md`），即可零损耗衔接使用或继续迭代开发。
 
 ---
 
@@ -12,147 +12,105 @@
 - **参赛赛事**：嘉立创EDA「AI驱动硬件开发工具生态热身赛」—— **AI Agent 赛道（参考方向 3：Layout 工程师 AI 助手）**
 - **必带话题**：`#嘉立创EDA AI生态热身赛` ｜ **开源协议**：MIT License
 - **项目名称**：**智布 Layout（ZonePilot / `zhibu-layout`）**
-- **本地工作区**：`E:\Gemini workspace`
-- **GitHub 仓库**：`https://github.com/ChenACKLab/zhibu-layout`（**Private 私有仓库**，分支 `main`，阶段 A `V2-M2a` 与阶段 B `V2-M2b` 均已完成并通过 65 项单测与 4/4 原子 CLI 物理级 `DRC=0` 验收；用户已明确授权由 Agent 自主执行 `git commit / push`，**未经用户明确指示严禁改为 Public**）
+- **GitHub 公开仓库**：`https://github.com/ChenACKLab/zhibu-layout`（**Public 开源仓库**，分支 `main`）
 - **本机运行环境**：
-  - OS：Windows（PowerShell 5.1；注意 PowerShell 捕获 `lceda-pro` stdout 需加 `| Out-String`，且不用 `&&`）
-  - Python 虚拟环境：`E:\Gemini workspace\.venv\Scripts\python.exe`（Python 3.13.15，已安装全局入口 `.\.venv\Scripts\zhibu-layout.exe`，`pytest` 65 项单测全通过）
-  - 嘉立创EDA 专业版 CLI：`lceda-pro` **V4.1.128.eafc08c8**（客户端运行模式 `HALF_OFFLINE`，同时支持本地 `.eprj3` 双向同步与全在线立创商城元件库）
+  - OS：Windows（PowerShell 5.1；命令串联用 `;` 并检查 `$LASTEXITCODE`，不用 `&&`；捕获 `lceda-pro` 输出加 `| Out-String`）
+  - Python 虚拟环境：`.venv\Scripts\python.exe`（Python 3.13+，已安装全局命令 `.venv\Scripts\zhibu-layout.exe`，**`99/99` 单元测试全通过**）
+  - 嘉立创EDA 专业版 CLI：`lceda-pro` **V4.1.128.eafc08c8**（当前运行模式 **`ONLINE` 全在线模式**，全程直接操作嘉立创云端工程，画完可直接进入嘉立创云端一键下单，无需本地导生产文件）
 
 ### 2. 六条不可违背的工程与赛事硬红线
-1. **严禁 LLM 盲猜绝对坐标**：大模型规划器只输出高层结构化决策（分区岛、板边朝向锁、单/双面贴片、去耦配对、有序防护链、载流方案、晶振保护）；`LayoutPlan` Schema 用 `extra="forbid"` 强拦截任何 `x_mm`/`y_mm` 坐标；全部精确坐标、避让与走线由确定性引擎完成。
-2. **原生 `.eprj3` 工程真闭环**：最终必须写回真实可编辑 `.eprj3`，且验证环节必须执行**保存关闭 → 销毁原会话 → 独立全新会话重开 → 读取原生 `PCB_Drc.checkDetailed()` 与 `getRatlines()`**；支持单面/双面贴片及 2 层/4 层/多层板。
-3. **可溯源三级知识漏斗，零幻觉编造**：每条约束必须带 `source_level`（`L1_LOCAL` / `L2_DATASHEET` / `L2_OSHW` / `L3_FALLBACK`）与 `citation`；未命中时必须显式走 `L3_FALLBACK` 并标记人工复核。
-4. **不写死主观硬件工艺偏好**：铜厚（1oz/0.5oz）、温升 ΔT、焊盘十字热风连接 vs 直连 vs 按电流自动切换、普通信号与电源布线先后顺序（默认 `after_signals`，**只锁定高速差分/晶振先布**）、螺帽避让倍率、丝印与过孔规范全部放入 `config/engineering_profile.yaml`，由使用该 workflow 的硬件工程师自行决定。
-5. **客户端原生优先（Client-First）+ API 可选**：核心面向 **Codex / WorkBuddy / Claude Code / Antigravity** 等 AI 客户端以 **标准 `SKILL.md` + 原子确定性 CLI** 形态交付（免额外 API Key、支持宿主模型直接与工程师确认工艺参数及多模态看图自纠偏、天然支持跨客户端真实横评），同时保留现有 `run_agent.py` API 模式给无头/CI 使用。
-6. **会话安全清洁**：绝不关闭或干扰 `origin: "user"` 的用户 GUI 窗口；所有 CLI 自建会话必须 `--destroy` 并清空 `C:\Users\86191\Documents\LCEDA-Pro\projects\_zhibu_stage_*` 临时目录。
+1. **严禁 LLM 盲猜绝对坐标**：大模型规划器只输出高层结构化决策（分区岛、板边朝向锁、单/双面贴片、去耦配对、有序防护链、载流方案、晶振保护）；`LayoutPlan` Schema 使用 `extra="forbid"` 强拦截任何 `x_mm`/`y_mm` 坐标；全部精确坐标、封装外框避让与走线由确定性引擎完成。
+2. **原生云端 / `.eprj3` 真闭环与独立会话复验**：最终必须写回嘉立创可编辑的真实 PCB 工程（云端新建工程或本地 `.eprj3`），且每次 `build` 必须执行 **保存关闭释放编辑锁 → 销毁施工会话 → 独立全新会话重开 → 读取原生 `PCB_Drc.checkDetailed()` 与 `getRatlines()`**；支持单/双面贴片及 2 层/4 层/多层板。
+3. **可溯源三级知识漏斗，零幻觉编造**：每条约束必须附带 `source_level`（`L1_LOCAL` / `L2_DATASHEET` / `L2_OSHW` / `L3_FALLBACK`）与 `citation`；未命中时必须显式走 `L3_FALLBACK` 并在施工前主动向用户汇报。
+4. **不写死主观硬件工艺偏好**：铜厚（1oz/0.5oz）、温升 ΔT、焊盘十字热风连接 vs 直连 vs 按电流自动切换、普通信号与电源布线顺序、螺帽避让倍率、丝印与过孔规范全部托管于 `config/engineering_profile.yaml`，施工前须先向用户展示或确认。
+5. **客户端原生优先（Client-First）+ API 可选**：以标准开放 Agent Skill（`.agents/skills/zhibu-layout/SKILL.md` ↔ `.claude/skills/zhibu-layout/SKILL.md`）+ 原子 CLI（`zhibu-layout`）交付，免额外 API Key 即可给市面上绝大多数 AI Agent 直接调用，同时保留 `run_agent.py` 多厂商 API 闭环模式供无头/CI 使用。
+6. **会话安全清洁与全在线保护**：
+   - 绝不关闭或干扰 `origin: "user"` 的用户 GUI 窗口；
+   - **在 `ONLINE` 模式下严禁调用 `lceda-pro open --path <.eprj3>`**（嘉立创 V4.1.x 会静默将桥接降级为 `HALF_OFFLINE`）；必须统一使用 `cloud:<uuid>`、`active` 或 `.epro2`；
+   - 本仓库已公开，严禁将 `.env`、API Key、个人云端工程 UUID、客户号或本机绝对用户路径提交进 Git 追踪文件。
 
 ---
 
-## 二、已完成工作全景（V1 + V2-M1 + V2-M2a + V2-M2b）
+## 二、新会话执行 Workflow 的严格 6 步纪律（严禁跳步！）
 
-### 1. 已完成的里程碑提交历史（`origin/main`）
-- `f80e426` — Step 1：仓库骨架、4 份核心契约 Schema、5 厂商模型配置模板、`README.md`、`docs/ACCEPTANCE.md`
-- `17a2f33` — Step 2：`lceda-pro` CLI 桥接（安全 staging + `mil↔mm`）、模块 1 解析器、在线 Case 1 `.eprj3`
-- `7605d48` — Step 3：模块 2 三级漏斗知识检索（`L1` YAML + `L2` MD/PDF 页码 + OSHW + `L3` 显式降级）
-- `bb826c5` — Step 4：5 厂商统一 LLM 适配器（Google/DeepSeek/Kimi/OpenAI/GLM）+ 模块 3 规划器与语义护栏
-- `1c8dae7` — Step 5：双面/多层确定性 Legalizer + EDA 写回 + 内置自动布线 / Freerouting 双通道 + 多层铺铜
-- `161fbc2` — Step 6：模块 5 独立重开会话原生评估器 + `run_agent.py` 闭环入口 + Case 2 / Case 3 基准工程
-- `6d8d97b` / `1e17e23` — Step 6.5：事务式 45° 蛇形差分等长调谐器、`--planner-mode agent-plan` 宿主 Agent 模式、品牌统一为“智布 Layout（ZonePilot）”、V1 达成 3/3 原生 `DRC = 0`
-- `0540054` — V2-M1 硬件工程级重构：可配 `engineering_profile.yaml`、IPC-2152+焊盘联立电源计算、Legalizer V2、Stage 1 高速锁线 + 晶振保护 + 主动地孔与缝合孔
-- **`V2-M2a`（阶段 A 已完成：`0f9ea81` ~ `7c8f1e6`）**：跨目录资产解析 `src/paths.py`、双版本 EDA 探测、原子子命令 CLI `src/cli.py`、多端标准 Skill 包（`.agents/skills/zhibu-layout/` + `.claude/skills/zhibu-layout/`）与批量铜皮重建提速。
-- **`V2-M2b`（阶段 B 当前里程碑已完成：`397c088` / `8f842a6` / `b178c24` / `48626f0` / `71f88fd`）**：
-  - **B1** 确定性丝印合法化器（`src/engine/silkscreen.py` + `apply_layout_and_route.js` 实时过孔/焊盘避让 + 底层镜像丝印 + 单/双排排针功能脚位丝印）
-  - **B2** 高电流 Type-C + ST `USBLC6-2SC6` ESD/TVS + 1206 2A PTC 自恢复保险丝样板工程（`tests/fixtures/case_4_typec_fuse_power/` + `examples/gemini_plans/case4_gemini_plan.json`）及保护器件分类修复
-  - **B3** 模块 5 升级为 100% 物理几何审计与《电气载流与 DFM 工程计算书》（按线长加权 IPC 载流、晶振底面 0 跨线、围栏过孔、去耦地孔、丝印 0 碰撞/0 倒置及 `overall_pass` 门控）+ Windows `invoke_file` 32 KB 防超长 `--code-file` 内联修复
+> **重要提醒**：此前开发者回归测试曾直接复用 `examples/gemini_plans/` 静态 JSON 跳过交互环节，**新会话在给用户实际画板时严禁偷工减料！必须严格走完 `SKILL.md` 规定的全部 6 步：**
 
-### 2. 当前代码文件清单
-```text
-config/
-  engineering_profile.yaml        # 工程师自定义工艺配置
-  models.yaml                     # 5 厂商模型统一配置（API 模式）
-src/
-  schemas/                        # board_context / layout_constraints / layout_plan / eval_report / engineering_profile
-  bridge/
-    lceda_cli.py                  # lceda-pro CLI 安全包装与 staging
-    units.py                      # mil <-> mm 换算
-    scripts/
-      parse_board.js              # 原理图+PCB 解析探针
-      apply_layout_and_route.js   # V2-M1 分层锁线、规则写回、差分调谐、铜皮、主动地孔与 GND 逃逸
-      import_ses_and_pour.js      # Freerouting SES 导入与铺铜
-      evaluate_board.js           # 独立新会话原生 DRC / 飞线 / 走线长 / 过孔 / 截图采集
-  parser/board_parser.py          # 模块 1（含真实焊盘尺寸、邻脚 pitch、PROTECTION 分类）
-  knowledge/retriever.py          # 模块 2（三级漏斗检索引擎）
-  llm/client.py                   # 5 厂商 API 适配器
-  planner/layout_planner.py       # 模块 3（主程规划器 + 强语义护栏）
-  engine/
-    power_calc.py                 # IPC-2152/2221 + 焊盘几何联立电源计算器
-    legalizer.py                  # 双面/多层确定性合法化布局算法 V2
-    v2_geometry.py                # 晶振禁布/围栏、主动地孔、局域电源铜皮、20H 电源层、缝合孔几何生成
-    silkscreen.py                 # B1 确定性丝印合法化器（0 碰撞、0 倒字、底层镜像、排针脚位丝印）
-    executor.py                   # 模块 4 执行编排与工程溯源统计
-  evaluator/
-    board_evaluator.py            # 模块 5 独立重开会话 100% 物理几何审计评估器
-    markdown_report.py            # Markdown 验收报告与《电气载流与 DFM 工程计算书》生成
-run_agent.py                      # 主闭环 CLI 入口（支持原子子命令 + 兼容旧闭环参数）
-tests/
-  fixtures/
-    case_1_usb_uart_power/        # 2L USB-C + CH340C + AMS1117（14 器件，USB 差分）
-    case_2_stm32_minsys/          # 2L STM32F103 + 16MHz 晶振 + ME6211（17 器件）
-    case_3_multilayer_dual_side/  # 4L 双面混装 ME6211 + LM358 + NE555P（16 器件）
-    case_4_typec_fuse_power/      # 2L 高电流 Type-C + USBLC6 ESD + 1206 2A PTC + AMS1117 + CH340C（15 器件）
-  unit/                           # 15 个单测文件，共 65 项单元测试全部通过
-examples/gemini_plans/            # 4 个案例的零坐标 Google Gemini 高层规划 JSON
-```
-
-### 3. V2-M2b 最新实测验证结果（原子 CLI `prepare → validate-plan → build --fail-on-eval-fail`）
-- **单元测试**：`.\.venv\Scripts\python.exe -m pytest -v` → **`65 passed`**
-- **4 个真实 `.eprj3` 独立重开会话终轮复验结果**（`runs/v2_m2b_verified_benchmark.csv`，全部提交 `71f88fd` 实测）：
-
-| 案例 | 原生 DRC | 未布通率 | USB 差分等长差 | 总走线长 / 过孔 | 施工耗时 | 丝印实测（碰撞 / 倒置） | 关键物理 DFM 核验 | 约束遵从率 | 最新产物目录 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :--- |
-| **Case 1**（2L USB-C） | **`0`** | **`0.0%`** | **`0.000 mm`** | `221.07 mm` / `34` | **`61.61s`** | `18` 项（**`0` / `0`**） | `_ZP_PWR_VBUS` 局域铜皮、去耦地孔最大 `1.93 mm` | **`100.0%`** | `runs/v2_m2b_verified/case1/` |
-| **Case 2**（2L STM32+晶振） | **`0`** | **`0.0%`** | `N/A` | `219.29 mm` / `59` | **`68.04s`** | `23` 项（**`0` / `0`**） | 晶振距 `6.14 mm` / 底部跨线 **`0`** / 围栏 `9` 孔 | **`100.0%`** | `runs/v2_m2b_verified/case2/` |
-| **Case 3**（4L 双面混装） | **`0`** | **`0.0%`** | `N/A` | `231.42 mm` / `19` | **`48.52s`** | `22` 项（**`0` / `0`**） | 底层镜像丝印、`INNER_2` 3V3 内电层、模拟隔离 `20.99 mm` | **`100.0%`** | `runs/v2_m2b_verified/case3/` |
-| **Case 4**（2L 高电流防护链） | **`0`** | **`0.0%`** | **`0.000 mm`** | `234.71 mm` / `38` | **`50.35s`** | `21` 项（**`0` / `0`**） | `VBUS`/`VBUS_PROT` 2A **`DIRECT_CONNECT`** 局域铜皮、`J2`/`J3` 脚位丝印 | **`100.0%`** | `runs/v2_m2b_verified/case4/` |
+| 步骤 | 命令 / 动作 | 必须交付给用户并确认的内容 |
+| :--- | :--- | :--- |
+| **Step 0 体检与选板** | `zhibu-layout doctor` + `zhibu-layout cloud active` / `zhibu-layout cloud list` | 确认 `mode=ONLINE`、列出候选云端工程或当前打开工程，明确源工程 `cloud:<uuid>` 与目标新工程名（**每次画板默认克隆/新建独立云端工程，不破坏原工程**）。 |
+| **Step 1 工艺确认** | `zhibu-layout profile --show`（或 `--init`） | 向用户摘要展示关键工艺参数（板层、铜厚、温升、电源连接方式、信号/电源顺序、线宽/过孔/丝印规格），**等待用户确认或修改后继续**（若用户已提前授权默认工艺则简明标注）。 |
+| **Step 2 解析与知识溯源** | `zhibu-layout prepare --project "cloud:<uuid>" --out-dir out/<run>` | 提取真实 Layer-48 非对称封装外形并生成 `board_context.json`、`layout_constraints.json`、`prepare_summary.md`；**必须逐条向用户汇报全部 `L3_FALLBACK` 降级芯片/约束项与未命中的手册条款**。 |
+| **Step 3 零坐标高层规划** | 宿主 AI Agent 现场阅读 `prepare_summary.md` + `plan-schema-guide.md`，编写全新的 `out/<run>/layout_plan.json` | 严禁出现任何 `x_mm`/`y_mm` 坐标；完整规划模块分区、锁边接口朝向、单/双面贴片、去耦吸附配对、有序防护链、大电流载流方案与晶振保护，并逐条回应 P0/P1 约束。 |
+| **Step 4 护栏校验与云端施工** | `zhibu-layout validate-plan ...` → `zhibu-layout build ... --visible --keep-open --fail-on-eval-fail` | 先过 `<0.2s` 强 Schema + 语义护栏；再在嘉立创云端单会话新建工程施工 → 自动关闭释放云端编辑锁 → 独立新会话云端原生 `DRC=0` 复检 → 自动重开可见审查窗口，并生成 `eval_report.md`、`eval_report.html`、`preview.png`。 |
+| **Step 5 看图审板与多轮真迭代** | 实际读取 `preview.png` + `eval_report.json` + `eval_report.md` | **多模态肉眼审阅 `preview.png`**（检查接插件朝向、排布美观度、电源通道、丝印可读性、过孔密度）；若 `overall_pass=false` 或存在 `C-007` 过孔冗余、约束未满分、视觉布局欠佳等问题，必须修改 `layout_plan.json` 进入 `iter_2` 真实闭环复建，直至工程与视觉双满意。 |
 
 ---
 
-## 三、`lceda-pro 4.1.128` 实测踩坑与关键 API 备忘（新会话必读，省 3 小时排错！）
+## 三、已完成里程碑全景（V1 → V2-M4，当前 `99/99` 单元测试全绿）
 
-1. **分层锁线布线**：`ULTRA_FAST (2)` 必须用 `engineConfig.skipNets` 控网（`props.RoutingNets` 无效）；搭配 `keepExisting: true`、`existingPrimitiveMode: 'keep'` 与 `primitiveLock: true` 可 100% 锁定 Stage-1 高速线。4+ 层板请用 `FASTER (0)`。
-2. **Stage-1 差分原子重试门控**：Type-C 16P 交错差分引脚上 `ULTRA_FAST` 偶发不可调谐走线，必须将 `tuneDifferentialPairs()` 放进 Stage-1 重试循环内，且检查 `drcS1` 时要忽略 `errorType === 'Differential Pair Error' && !obj1 && !obj2`（那是调谐前的纯长度差提示，不是实体间距违例）。
-3. **2 层板 Stage-3 禁跑 `stage3_gnd_link`**：`ULTRA_FAST` 不感知 GND 铜皮，若对已有实心 GND 铜皮的 2 层板跑 `stage3_gnd_link`，会拉出 300mm+ 冗余地线且修改已有图元 ID（导致 rollback 误删已逃逸焊盘）。2 层板只用局部 GND 逃逸，4 层板才用 `stage3_gnd_link_4L`（`FASTER (0)`）。
-4. **铜皮重建与性能瓶颈（V2-M2a 重点提速目标）**：
-   - `eda.pcb_PrimitivePour.rebuildAllCopperRegions()` 每次耗时约 **3–4 秒**，且会覆盖 Undo 栈——**绝对不要在其后依赖 `undoLastCommandGroup()`**，必须按图元 ID 显式 `delete()`；
-   - 当前 Case 1（174s）与 Case 2（135s）之所以慢，是因为 `stage3_gnd_escape_dropper` 在循环里**逐焊盘串行调用了 30+ 次 `rebuildAllCopperRegions()`**（占总耗时 75%+）；改成**全板批量投点 + 2~3 次批量重建 + DRC 批量裁剪**即可直接提速 **4×**；
-   - 铜皮重建前调 `checkDetailed()` 会对旧铜皮区报假间距错误，预检必须过滤 `/Copper|Pour|Region|Fill/i`。
-5. **原生规则与铺铜优先级**：
-   - `eda.pcb_Drc.overwriteCurrentRuleConfiguration(current.config)` 必须传解包后的 `current.config`；`Plane["Copper Zone"]` 的 `connectMode` 为 `0`（十字热风）/`1`（直连），通过 `overwriteNetRules()` 绑定到电源网络；
-   - `PCB_PrimitivePour` 的 `pourPriority` **数值越小优先级越高**（局域电源铜皮用 `1`，全板 GND 铺铜用 `10`，`preserveSilos = false`）；
-   - `PCB_PrimitiveRegion` 规则类型：`[7]` = `NO_POURS`，`[5]` = `NO_WIRES`。
-6. **过孔与晶振安全规则**：
-   - 严禁在 Stage-2 自动布线前提前落锁死 `SUTURE` 晶振围栏过孔（会卡死 `ULTRA_FAST` 进度在 20%），所有主动地孔/围栏/缝合孔必须在 Stage-3 落孔并先 `rebuildAllCopperRegions()` 再 DRC 裁剪；
-   - `stage3_gnd_escape_dropper` 必须读取 `engineConfig.rules.via`（如 `12/24 mil`），不可硬编码 `10/20 mil`（否则触发板级 `Via Size` 报错）；
-   - `MCU_CENTER_GND` 腹地地孔只针对 `≥24` 脚四边封装（如 LQFP-48），不可对窄体 2 边 SOP-16（如 CH340C）投放。
-7. **丝印与不可用 API 探查结论**：
-   - 位号丝印在 `PCB_PrimitiveAttribute` 中（`key === 'Designator'`，`parentPrimitiveId` 关联器件），**已实测探通 `PCB_PrimitiveAttribute.modify(id, { x, y, rotation, fontSize, lineWidth })` 返回 `ok: true`**，V2-M2b 可直接基于此实现丝印合法化；
-   - `teardrop` 无公开 API；`PCB_Dfm.getDfmAvailability()` 返回 `{ available: false, reason: "NOT_PRIVATE" }`，DFM 检查统一由模块 5 确定性几何实现。
+### 1. 里程碑演进（均已提交并推送 `origin/main`）
+- **`V1`（`f80e426` ~ `1e17e23`）**：5 模块数据契约与闭环骨架、三级知识漏斗、5 厂商统一 LLM 适配器、事务式 45° 蛇形差分等长调谐器、`--planner-mode agent-plan`，3/3 基础案例原生 `DRC=0`。
+- **`V2-M1`（`0540054`）**：可配 `engineering_profile.yaml`、IPC-2152+焊盘几何联立电源计算器、Legalizer V2、Stage-1 高速锁线 + 晶振顶底层隔离与围栏 + 主动地孔与缝合孔。
+- **`V2-M2a`（`0f9ea81` ~ `7c8f1e6`）**：CWD 无关包路径 `src/paths.py`、双版本 EDA 探测、`zhibu-layout` 原子子命令 CLI、批量铜皮重建提速、多端标准 Skill 包（`.agents/` ↔ `.claude/` 逐字节同步）+ RED-GREEN 压力实测。
+- **`V2-M2b`（`397c088` ~ `98ac2d8`）**：确定性零碰撞/零倒置丝印合法化器（含底层镜像与双排排针功能脚位丝印）、Case 4 高电流 Type-C + ESD + 1206 2A PTC 防护板、模块 5 升级为 100% 物理几何审计与《电气载流与 DFM 工程计算书》、Windows 32 KB `invoke_file` 参数内联修复。
+- **`V2-M2c`（`0668974` ~ `ae39311`）**：Stage-1.5 锁定去耦/IC 腹地扇出过孔、45° 倒角正交电源铜皮、LED 状态丝印、4L 外层 `[1, 2]` `ULTRA_FAST` 15× 提速、引入 2 个立创开源广场真实工程（Case 5 `MP1584EN` 3A 降压、Case 6 41 器件 4L `TB6612` 双路电机驱动）、嘉立创实时可见画板模式（`--visible --keep-open --watch-delay-ms`）。
+- **`V2-M3 & V2-M4`（`0f3ead6`）**：
+  1. **原生全在线（`ONLINE`）嘉立创云端管道**：
+     - `zhibu-layout cloud list | active | import`、`--project cloud:<uuid> | active | <.epro2>`、`--save-target auto|cloud|local`、`--cloud-team`、`--cloud-folder`、`--in-place`；
+     - `ONLINE` 模式防降级硬守卫（`EPRJ3_IN_ONLINE_MODE` + `isOnlineMode() === true`）；
+     - 单会话云端克隆/导入（`copyProject` + `getProjectFileByProjectUuid → importProjectByProjectFile` 无盘回退 + 同名自动时间戳重试）；
+     - 云端独占编辑锁安全编排（保存关闭释放锁 → 独立新会话云端评估 → 自动重开可见审查窗口）；
+     - 自包含交互式 HTML 工程审查报告 `eval_report.html`（每次 `build` 自动产出）与可选 `DRC=0` 门控的 `zhibu-layout export`（支持 8 MB IPC 分块传输）。
+  2. **V2-M4 画板质量与速度跃升**：
+     - 直接从 `.elib`/`.elibu` 提取 **Layer 48 (`COMPONENT_SHAPE`) + 丝印 + 焊盘**真实非对称封装包围盒（`ComponentInfo.body_bounds_local_mm`）；
+     - 边沿非对称接插件/侧拨开关（如 `XH2.54-6PWZ`、`SS-12D11L5`）插口/拨杆自动朝外且外壳外缘严格齐平板内 `0.6 mm`；评估器同步按旋转后真实外壳外缘测距；
+     - 纯浮点内循环快路径（41 器件 Case 6 合法化耗时由 `40.8s → 9.0s` [4.5×]）+ **6 候选确定性多起点寻优**（按硬碰撞、锁边、加权 HPWL、飞线交叉数、去耦距离联合择优）；
+     - 通用 2L & 4L+ 散热焊盘（SOIC-8EP / QFN-EP）背面 `NO_WIRES` 保护；修复 H 桥 `AIN1`/`AIN2` 误判 `ANALOG`；`apply_layout_and_route.js` 批量 `Promise.all` 锁线与紧凑 4L GND 落孔半径（`22/28/36 mil`）。
 
----
+### 2. 已验证基准成绩总表（全部经独立全新会话原生 `DRC = 0` 复验）
 
-## 四、接下来还需要做什么（明确的三阶段待办清单）
-
-> 当前已与用户对齐最新方向：**先把体验提速 + 客户端原生 Skill/原子 CLI 打通（便于直接交给 Codex / WorkBuddy / Antigravity 使用），再补齐丝印/高电流保险丝示范板/100% 物理评估，最后补齐真在线手册缓存与跨客户端横评。**
-
-### 阶段 A：V2-M2a — 批量提速 + 客户端原生 Skill & 原子 CLI（✅ 已完成并验收）
-- [x] **A1. 批量铜皮重建提速与统一过孔验证**（`c3d7b55`：Case 1 `173.9s → 64.95s` [2.68×]、Case 2 `135.1s → 76.80s` [1.76×，`219.16 mm`]、Case 3 `58.7s → 50.32s`，3/3 严格 `--fail-on-eval-fail` 原生 `DRC=0`）
-- [x] **A2. 面向多客户端的原子子命令 CLI + 跨目录运行 + 双版本探测**（`0f9ea81` / `181f77f` / `36dff5a`：`zhibu-layout doctor | profile | prepare | validate-plan | build`、`src/paths.py`、扩展 `ProviderName`/`client` 与 CSV 无损升级、修复 `power_routing_order` 继承 `profile`、100% 向后兼容 `run_agent.py`）
-- [x] **A3. 通用多端 Agent Skill 包封装与 RED-GREEN 压力实测**（`6fac725`：`.agents/skills/zhibu-layout/` + 逐字节同步的 `.claude/skills/zhibu-layout/` + `AGENTS.md` / `CLAUDE.md` / `.cursor/rules/zhibu-layout.mdc` + `tests/unit/test_skill_package.py` + `README.md` 多端 3 步接入与“一句话 AI 安装”）
-
-> 下一步进入 **阶段 C（V2-M3）**！
-
-### 阶段 B：V2-M2b — 硬件工程完整度（✅ 已完成并验收）
-- [x] **B1. 丝印确定性合法化器**（`397c088` / `71f88fd`：`src/engine/silkscreen.py` + `apply_layout_and_route.js` 实时过孔/焊盘防碰撞 + 底层镜像丝印 + 单/双排排针功能脚位丝印）
-- [x] **B2. 高电流 Type-C + ESD/TVS + 1206 2A PTC 自恢复保险丝示范工程（Case 4）**（`8f842a6`：`tests/fixtures/case_4_typec_fuse_power/` + `examples/gemini_plans/case4_gemini_plan.json`，验证有序防护链、2A `DIRECT_CONNECT` 局部电源铜皮、过 ESD 0.000mm 差分与独立重开原生 `DRC=0`）
-- [x] **B3. 模块 5 评估器升级为 100% 物理几何实测 &《电气载流与 DFM 计算书》**（`b178c24` / `71f88fd`：`evaluate_board.js` + `board_evaluator.py` + `markdown_report.py`，全量 65 单测 + 4/4 案例独立重开原生 `DRC=0` 验收通过）
-
-### 阶段 C：V2-M3 — 真在线 Datasheet 缓存 + 跨客户端横评 + 参赛最终收口
-- [ ] **C1. 真实在线 L2 Datasheet PDF 检索与持久化本地缓存**（`src/knowledge/datasheet_fetcher.py`）
-  - 按立创编号 `Cxxxx` / 原厂型号在线查询立创商城/原厂 PDF 并缓存到 `knowledge_base/datasheets/cache/`，用 `pypdf` 自动抽取真实 `I_max`、引脚定义与 Layout Guidelines 原文条款（绑定真实 PDF 文件名 + 1-based 页码 + 原文引用），查不到仍显式降级 `L3_FALLBACK`。
-- [ ] **C2. 真实跨客户端/多模型横评与多轮自纠偏实录**
-  - 用同一版本 `zhibu-layout` Skill + CLI 分别在 **Antigravity（Google Gemini）**、**Codex（OpenAI）**、**WorkBuddy（DeepSeek / Kimi / GLM 等）** 实测同一批基准工程，汇总至 `runs/benchmark_summary.csv` 并写入 `README.md` / `docs/ACCEPTANCE.md`；
-  - 录制/留存至少 1 组**真实多轮闭环自纠偏日志**（Iter 1 触发约束/DRC 报错 → 回传报错 → Iter 2 自动修至 `DRC = 0`）。
-- [ ] **C3. 参赛可视化与开源发布准备**
-  - 生成 V1 vs V2 / 多模型 Before-After 对比 HTML 报告；
-  - 完整核对 `README.md`、`docs/ACCEPTANCE.md`、`LICENSE` 与 `#嘉立创EDA AI生态热身赛` 话题要求；
-  - 经用户最终确认后，由用户或授权将私有仓库转为 Public 并发布参赛成果帖。
+| 工程案例 | 模式 / 板层 / 规模 | 原生 DRC | 未布通 | 总走线长 | 施工耗时 | 去耦地孔最大距 | 丝印（碰撞/倒置） | 核心亮点 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Case 1** USB-C + CH340C | 2L / 14 器件 | **`0`** | **`0%`** | `222.59 mm` | `52.20s` | `1.93 mm` | `20`（`0/0`） | USB 差分 `0.000 mm`、正交 `VBUS` 铜皮 |
+| **Case 2** STM32F103 最小系统 | 2L / 17 器件 | **`0`** | **`0%`** | `223.60 mm` | `40.99s` | `1.39 mm` | `24`（`0/0`） | 16MHz 晶振底面 `0` 跨线 + 11 孔围栏 + 腹地扇出 |
+| **Case 3** 4L 双面混装 | 4L / 16 器件 | **`0`** | **`0%`** | `154.94 mm` | `39.73s` | `1.39 mm` | `21`（`0/0`） | 双面贴片 + 底层镜像丝印 + `INNER_2` 3V3 内电层 |
+| **Case 4** Type-C + ESD + 2A PTC | 2L / 15 器件 | **`0`** | **`0%`** | `232.81 mm` | `50.34s` | `1.39 mm` | `22`（`0/0`） | 2A `DIRECT_CONNECT` 双铜皮 + 过 ESD `0.000 mm` 差分 |
+| **Case 5** 开源 `MP1584EN` 3A 降压（**纯 `ONLINE` V2-M4**） | **云端 ONLINE** / 2L / 19 器件 | **`0`** | **`0%`** | `155.69 mm` | **`45.54s`** | **`1.61 mm`** | `27`（`0/0`） | 三路 3A 铜皮 + 通用 EP 背面隔离 + `100%` 遵从率 |
+| **Case 6** 开源 `TB6612` 电机驱动（**纯 `ONLINE` V2-M4 精修**） | **云端 ONLINE** / 4L / **41 器件** | **`0`** | **`0%`** | **`1264.05 mm` (-18.3%)** | `132.61s` | **`1.39 mm`** | `68`（`0/0`） | 8 个边沿接插件/开关统一齐平 `0.6 mm` 零探出零互压 + 12 路电源/电机相线 100% IPC 达标 |
 
 ---
 
-## 五、新对话一键启动指令（建议直接复制发给新会话）
+## 四、`lceda-pro 4.1.128` 实测踩坑与关键运行时备忘（新会话必读！）
+
+1. **`ONLINE` 模式严禁打开本地 `.eprj3`**：在 `mode=ONLINE` 下执行 `lceda-pro open --path <.eprj3>` 会将桌面端桥接内存状态静默降级为 `HALF_OFFLINE`（直至重启桌面端），即使 `config.json` 仍写 `ONLINE`。代码已加硬拦截 `EPRJ3_IN_ONLINE_MODE`；全在线工作流必须始终使用 `cloud:<uuid>`、`active` 或 `.epro2`。
+2. **云端工程独占编辑锁**：`--visible --keep-open` 窗口保持打开时会持有云端文档编辑锁，导致另一会话打开同一云端 PCB 时 `waitForDocumentReady()` 返回 `false`。已由引擎内置正确时序：**先保存并关闭施工会话释放云锁 → 独立无头新会话完成原生 DRC/飞线复检 → 复检完毕再重开可见审查窗口**。
+3. **封装真实外壳几何来源**：`eda.sys_FileManager.getFootprintFileByFootprintUuid(fp.uuid, fp.libraryUuid)` 返回 2–5 KB `.elib`（ZIP 内含 UTF-8 `.elibu`），直接解析 Layer 48 (`COMPONENT_SHAPE`) + 丝印 + 焊盘即可得到精确非对称外壳坐标，无需任何硬编码封装表。
+4. **`copyProject` 空返回回退与同名冲突**：V4.1.128 对部分云端工程调用 `dmt_Project.copyProject` 可能返回 `undefined`，且 `friendlyName` 重复会导入失败；`lceda_cli.py` 已内置无盘 `getProjectFileByProjectUuid → importProjectByProjectFile` 回退和时间戳后缀自动重试。
+5. **CLI 8 MB IPC 传输上限与 Windows 32 KB 参数上限**：单次 `invoke` 返回超 8 MB 会触发 `RESULT_TOO_LARGE`（`export_manufacturing.js` 已改用 `CHUNK_CHARS = 2_500_000` 分块读取）；Windows 传入超 12 KB `--args` 会自动内联进临时 `--code-file` 规避 `WinError 206`。
+6. **分层锁线与铜皮重建纪律**：
+   - `ULTRA_FAST (2)` 用 `engineConfig.skipNets` 控网 + `primitiveLock: true` 锁死 Stage-1 高速线和 Stage-1.5 去耦/IC 扇出孔；4 层高密度板仅开放外层 `[1, 2]` 给 `ULTRA_FAST` 保护内电层；
+   - `rebuildAllCopperRegions()` 会覆写 Undo 栈，严禁在其后用 `undoLastCommandGroup()`，须按图元 ID 显式 `delete()`；
+   - 2L 禁跑 `stage3_gnd_link`（会拉出 300mm+ 冗余地线）；2L & 4L+ 的 SOIC-8EP / QFN-EP 均已自动生成背面 `NO_WIRES` 防撞隔离窗；
+   - 批量 `Promise.all` 锁线 + 紧凑 4L GND 落孔半径（`22/28/36 mil`）已大幅减少 Stage-3 串行耗时。
+
+---
+
+## 五、当前剩余收尾清单（约最后 10%）
+
+1. **在用户真实云端工程上跑一次“零跳步教科书级”6 步闭环实战**（优先级最高）
+   - 严格走完 Step 0（`cloud list` 选板）→ Step 1（展示 `engineering_profile.yaml` 并确认工艺）→ Step 2（`prepare` 并逐条列出 `L3_FALLBACK`）→ Step 3（现场生成零坐标 `layout_plan.json`）→ Step 4（`validate-plan` + 云端新建工程 `build --visible --keep-open`）→ Step 5（肉眼审 `preview.png` + 针对缺陷跑真实 `iter_2` 规划修订并对比改进前后数据）。
+2. **高密度板细节继续打磨（按实战反馈驱动）**
+   - 降低 41 器件高密度板单网过孔峰值（Case 6 当前 `C-007` 单网最高 8 过孔，目标压至 ≤ 4 过孔达成 `100%` 约束遵从）；
+   - 若实战遇到 USB3.0 / 高速差分 / 多路晶振等新拓扑（如拓展坞或电赛核心板），针对性增强差分对识别、阻抗规则与分区布局紧凑度。
+3. **参赛材料与可选加分项收口**
+   - **`ACC-08` 跨模型 / 跨客户端横评（加分项）**：使用同一套 `zhibu-layout` Skill/CLI 在 Codex / Claude Code / DeepSeek / Kimi 等额外 1–2 个模型跑同一基准板，把真实结果追加进 `benchmark_summary.csv` 并写入 `README.md` / `docs/ACCEPTANCE.md`；
+   - 录制 1–2 分钟嘉立创 `--visible --keep-open` 实时画板演示视频 + 展示 `eval_report.html` 与 `DRC=0` 复检证据，发布 `#嘉立创EDA AI生态热身赛` 参赛帖。
+
+---
+
+## 六、新对话一键启动指令（可直接复制发给新会话）
 
 ```text
-请先阅读 docs/HANDOFF.md，完整接手 智布 Layout（ZonePilot / zhibu-layout）项目。
-读完后简要确认当前状态（V2-M2a 已完成：通用多端 Agent Skill + zhibu-layout 原子 CLI + 批量提速，51 项单测全通过、3/3 原子 CLI 原生 DRC=0），然后直接按阶段 B（V2-M2b：丝印确定性合法化器 + Case 4 高电流 Type-C 保险丝示范板 + 模块 5 100% 物理几何评估与《电气载流与 DFM 计算书》）推进，全部单测与 4 案例 DRC=0 实测通过后自动 commit & push 到私有仓库。
+请先阅读 docs/HANDOFF.md（以及本地 out/HANDOFF.md，如有）和 .agents/skills/zhibu-layout/SKILL.md，完整接手 智布 Layout（ZonePilot / zhibu-layout）项目。
+读完后请先简短汇报当前仓库状态，然后严格按照 SKILL.md 的 Step 0 → Step 5 全流程（绝不跳过 Step 1 工艺确认、Step 2 L3_FALLBACK 汇报、Step 3 现场编写零坐标规划和 Step 5 看图审板迭代）帮我从嘉立创云端选一块原理图开始实战画板！
 ```
