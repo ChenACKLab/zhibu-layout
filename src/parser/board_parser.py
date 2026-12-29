@@ -388,6 +388,44 @@ def _estimate_body_size_mm(
     return SizeMm(width=est_w, height=est_h)
 
 
+def parse_capacitance_farads(text: str | None) -> float | None:
+    """Parse common SMD/THT capacitor value strings (e.g. '100nF', '0.1uF', '10uF', '18pF', '104') into Farads."""
+    if not text:
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+    # Explicit unit form: e.g. 100nF, 0.1uF, 4.7µF, 22u, 18pF, 100p, 1mF
+    m = re.search(
+        r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)f?(?![A-Za-z0-9])",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        val = float(m.group(1))
+        unit = m.group(2).lower()
+        scale = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3}.get(unit)
+        if scale and val > 0:
+            return val * scale
+    # RKM shorthand: e.g. 4u7, 2n2, 100p0, 0u1
+    m_rkm = re.search(
+        r"(?<![A-Za-z0-9.])(\d+)(p|n|u|µ|μ)(\d+)(?![A-Za-z0-9])",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if m_rkm:
+        val = float(f"{m_rkm.group(1)}.{m_rkm.group(3)}")
+        unit = m_rkm.group(2).lower()
+        scale = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6}.get(unit)
+        if scale and val > 0:
+            return val * scale
+    # 3-digit EIA code (e.g. '104' = 100nF, '106' = 10uF) when standalone
+    m_eia = re.fullmatch(r"([1-9]\d)([0-7])", s)
+    if m_eia:
+        return int(m_eia.group(1)) * (10 ** int(m_eia.group(2))) * 1e-12
+    return None
+
+
 def _classify_net(net_name: str, diff_net_set: set[str]) -> str:
     upper = net_name.upper()
     if upper in diff_net_set or re.search(r"(_DP|_DM|_P|_N|D\+|D-|TX\+|TX-|RX\+|RX-)$", upper):
@@ -397,11 +435,14 @@ def _classify_net(net_name: str, diff_net_set: set[str]) -> str:
         return "GROUND"
     if upper.startswith("LED_"):
         return "SIGNAL"
+    if re.search(r"_(DET|SENSE|MON|FB|PG|EN|STAT|FLT|OC|ISET|OVCURJ|PWREN)$", upper):
+        return "SIGNAL"
     if (
         re.search(
             r"(^|_)(VCC|VDD|VBUS|VIN\d*|VOUT\d*|VBAT|VM|VSYS|PVCC|5V0?|3V3|3\.3V|1V8|12V|24V|AVDD|DVDD|PWR_IN|PWR_OUT)($|_)",
             upper,
         )
+        or re.match(r"^[+-]?\d+V\d+([_-][A-Z0-9]+)*$", upper)
         or upper in {"PWR", "POWER", "IN+", "OUT+", "VIN+", "VOUT+", "+5V", "+3V3", "+3.3V", "+12V", "+24V"}
     ):
         return "POWER"
@@ -423,12 +464,18 @@ def _classify_component(
 ) -> tuple[ComponentCategory, bool]:
     des = designator.upper()
     text = f"{name} {footprint}".upper()
+    fp_u = footprint.upper()
     pin_nets = {p.net for p in pins if p.net}
 
     conn_keywords = (
         "USB", "TYPE-C", "HDR", "HEADER", "CONN", "JACK", "DC-005",
         "XH", "PH2.0", "SWD", "TERMINAL", "SCREW", "DB301", "KF301",
         "KF128", "WJ350", "JST", "SH1.0", "GH1.25", "XT30", "XT60", "DS1023",
+    )
+    ic_pkg_keywords = (
+        "QFN", "DFN", "LQFP", "TQFP", "QFP", "SOP-", "SOIC", "TSSOP", "SSOP",
+        "MSOP", "SOT-23", "SOT23", "SOT-223", "SOT-363", "BGA", "WSON", "SON-",
+        "WLCSP", "TO-252", "TO-263", "DIP-",
     )
     if (
         des.startswith("MH")
@@ -456,10 +503,17 @@ def _classify_component(
         )
     ):
         return ("PROTECTION", False)
+    # Prevent IC packages (e.g. TUSB321 in X2QFN-12 whose description mentions "USB Type-C")
+    # from being misclassified as edge connectors, while still preserving OSHWHub U*-designated
+    # screw terminals (DB301V) & XH2.54 headers!
+    is_ic_package = des.startswith("U") and any(k in fp_u for k in ic_pkg_keywords)
     if (
-        des.startswith("USB")
-        or (des.startswith("H") and len(pins) >= 2)
-        or any(k in text for k in conn_keywords)
+        not is_ic_package
+        and (
+            des.startswith("USB")
+            or (des.startswith("H") and len(pins) >= 2)
+            or any(k in text for k in conn_keywords)
+        )
     ):
         return ("INTERFACE_CONN", True)
     if des.startswith(("SW", "KEY", "BTN")) or (
@@ -582,6 +636,24 @@ def _extract_design_rules(raw_rules: dict[str, Any]) -> DesignRules:
         min_via_drill_mm = max(0.15, mil_to_mm(vd_mil))
     if vo_mil:
         min_via_diameter_mm = max(min_via_drill_mm + 0.15, mil_to_mm(vo_mil))
+
+    # JLCEDA Pro v4.1+ stores native via rules under Physics["Via Size"].viaSize.form (typically unit="mm")
+    via_size_bucket = (cfg.get("Physics") or {}).get("Via Size") or {}
+    if isinstance(via_size_bucket, dict):
+        vs_obj = next(
+            (v for v in via_size_bucket.values() if isinstance(v, dict) and v.get("isSetDefault")),
+            next((v for v in via_size_bucket.values() if isinstance(v, dict)), None),
+        )
+        if isinstance(vs_obj, dict) and isinstance(vs_obj.get("form"), dict):
+            vs_unit = str(vs_obj.get("unit") or "mm").lower()
+            vs_form = vs_obj["form"]
+            to_mm = (lambda x: mil_to_mm(float(x))) if vs_unit == "mil" else (lambda x: float(x))
+            v_in_min = vs_form.get("viaInnerdiameterMin") or vs_form.get("viaInnerdiameterDefault")
+            v_out_min = vs_form.get("viaOuterdiameterMin") or vs_form.get("viaOuterdiameterDefault")
+            if isinstance(v_in_min, (int, float)) and v_in_min > 0:
+                min_via_drill_mm = max(0.15, to_mm(v_in_min))
+            if isinstance(v_out_min, (int, float)) and v_out_min > 0:
+                min_via_diameter_mm = max(min_via_drill_mm + 0.15, to_mm(v_out_min))
 
     diff_pairs: list[DiffPairSpec] = []
     for dp in raw_rules.get("diffPairs") or []:
@@ -926,6 +998,7 @@ def parse_eprj3_project(
     board_name: str | None = None,
     cli: LcedaCli | None = None,
     headless: bool = True,
+    skip_schematic: bool = False,
 ) -> BoardContext:
     """Open a `.eprj3`, `.epro2`, or `cloud:<uuid>` project via `lceda-pro` and return `BoardContext`."""
     client = cli or LcedaCli()
@@ -933,7 +1006,12 @@ def parse_eprj3_project(
     version = client.get_version()
     run_mode = client.mode_query()
 
-    args = {"boardName": board_name} if board_name else None
+    args_dict: dict[str, Any] = {}
+    if board_name:
+        args_dict["boardName"] = board_name
+    if skip_schematic:
+        args_dict["skipSchematic"] = True
+    args = args_dict or None
     if ref.kind == "cloud" and ref.cloud_uuid:
         if str(run_mode).upper() != "ONLINE":
             raise EdaCliError(

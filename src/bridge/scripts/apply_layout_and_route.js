@@ -56,15 +56,29 @@ await eda.dmt_Project.waitForReady(project.uuid, 30000);
 
 const pcbs = (await eda.dmt_Pcb.getAllPcbsInfo()) || [];
 if (!pcbs.length) throw new Error('Project has no PCB document');
-let targetPcb = pcbs[0];
+const orderedPcbs = [];
 if (targetBoardName) {
   const m = pcbs.find((p) => p.parentBoardName === targetBoardName || p.name === targetBoardName);
-  if (m) targetPcb = m;
+  if (m) orderedPcbs.push(m);
 }
-const pcbTab = await eda.dmt_EditorControl.openDocument(targetPcb.uuid);
-if (pcbTab) {
-  await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 30000);
-  await eda.dmt_EditorControl.activateDocument(pcbTab);
+for (const p of pcbs) {
+  if (!orderedPcbs.includes(p) && (!p.parentBoardName || p.name === 'PCB1' || p.parentBoardName === 'Board1')) {
+    orderedPcbs.push(p);
+  }
+}
+for (const p of pcbs) {
+  if (!orderedPcbs.includes(p)) orderedPcbs.push(p);
+}
+
+let existingComps = [];
+for (const candPcb of orderedPcbs) {
+  const pcbTab = await eda.dmt_EditorControl.openDocument(candPcb.uuid);
+  if (pcbTab) {
+    await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 30000);
+    await eda.dmt_EditorControl.activateDocument(pcbTab);
+  }
+  existingComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+  if (existingComps.length > 0 || orderedPcbs.length === 1) break;
 }
 if (watchMode) {
   try { await eda.pcb_Document.zoomToBoardOutline(); } catch (_) {}
@@ -72,7 +86,6 @@ if (watchMode) {
 }
 
 // 2. Clear existing routes, pours, and previous ZonePilot regions, then apply all component poses
-const existingComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
 const byDesignator = {};
 const byPid = {};
 for (const c of existingComps) {
@@ -2375,6 +2388,27 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
         continue;
       }
       const layerId = Number(spec.layerId || 3);
+      if (spec.visible === false) {
+        try {
+          await eda.pcb_PrimitiveAttribute.modify(aid, {
+            layer: layerId,
+            x: spec.xMil,
+            y: spec.yMil,
+            fontSize: spec.fontSizeMil,
+            lineWidth: spec.lineWidthMil,
+            alignMode: 5,
+            rotation: spec.rotationDeg,
+            mirror: Boolean(spec.mirror),
+            keyVisible: false,
+            valueVisible: false,
+          });
+          silkscreenStats.designatorsUpdated += 1;
+          silkscreenStats.designatorsHiddenCrowded = (silkscreenStats.designatorsHiddenCrowded || 0) + 1;
+        } catch (e) {
+          silkscreenStats.errors.push(`designator_hide ${spec.designator}: ${String(e)}`);
+        }
+        continue;
+      }
       const allCands = [
         { xMil: spec.xMil, yMil: spec.yMil, rotationDeg: spec.rotationDeg },
         ...(spec.fallbackCandidates || []),
@@ -2535,6 +2569,15 @@ if (silkscreenPlan && silkscreenPlan.enabled) {
 // (Permanent Crystal NO_POURS/NO_WIRES keepouts are intentionally preserved!)
 if (tempKeepoutIds.length) {
   try { await eda.pcb_PrimitiveRegion.delete(tempKeepoutIds); } catch (_) {}
+}
+
+// 5.95 Final settled Copper Pour Rebuild before save() to eliminate stale TearDrop vs Copper spacing errors
+if (routerMode !== 'export_dsn' && routerMode !== 'none') {
+  try {
+    await new Promise((r) => setTimeout(r, 250));
+    await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+    await new Promise((r) => setTimeout(r, 300));
+  } catch (_) {}
 }
 
 // 6. Save PCB (disk or JLCEDA Cloud) and allow persistence to settle

@@ -17,26 +17,52 @@ await eda.dmt_Project.waitForReady(project.uuid, 30000);
 
 const pcbs = (await eda.dmt_Pcb.getAllPcbsInfo()) || [];
 if (!pcbs.length) throw new Error('No PCB document found in project');
-let targetPcb = pcbs[0];
+const orderedPcbs = [];
 if (targetBoardName) {
   const m = pcbs.find((p) => p.parentBoardName === targetBoardName || p.name === targetBoardName);
-  if (m) targetPcb = m;
+  if (m) orderedPcbs.push(m);
 }
-const pcbTab = await eda.dmt_EditorControl.openDocument(targetPcb.uuid);
-if (!pcbTab) {
-  throw new Error(`Failed to open PCB document tab (${targetPcb.uuid}).`);
+for (const p of pcbs) {
+  if (!orderedPcbs.includes(p) && (!p.parentBoardName || p.name === 'PCB1' || p.parentBoardName === 'Board1')) {
+    orderedPcbs.push(p);
+  }
 }
-let tabReady = await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 30000);
-if (!tabReady) {
-  await new Promise((r) => setTimeout(r, 800));
-  tabReady = await eda.dmt_EditorControl.waitForDocumentReady(pcbTab, 15000);
+for (const p of pcbs) {
+  if (!orderedPcbs.includes(p)) orderedPcbs.push(p);
 }
-if (!tabReady) {
-  throw new Error(
-    `PCB document tab did not become ready (${pcbTab}). In ONLINE mode, ensure no other JLCEDA window holds the edit lock on this cloud project.`
-  );
+
+let openedValidPcb = false;
+let pcbTab = null;
+for (const candPcb of orderedPcbs) {
+  const candTab = await eda.dmt_EditorControl.openDocument(candPcb.uuid);
+  if (!candTab) {
+    if (orderedPcbs.length === 1) throw new Error(`Failed to open PCB document tab (${candPcb.uuid}).`);
+    continue;
+  }
+  let tabReady = await eda.dmt_EditorControl.waitForDocumentReady(candTab, 30000);
+  if (!tabReady) {
+    await new Promise((r) => setTimeout(r, 800));
+    tabReady = await eda.dmt_EditorControl.waitForDocumentReady(candTab, 15000);
+  }
+  if (!tabReady) {
+    if (orderedPcbs.length === 1) {
+      throw new Error(
+        `PCB document tab did not become ready (${candTab}). In ONLINE mode, ensure no other JLCEDA window holds the edit lock on this cloud project.`
+      );
+    }
+    continue;
+  }
+  await eda.dmt_EditorControl.activateDocument(candTab);
+  const probeComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+  if (probeComps.length > 0 || orderedPcbs.length === 1) {
+    pcbTab = candTab;
+    openedValidPcb = true;
+    break;
+  }
 }
-await eda.dmt_EditorControl.activateDocument(pcbTab);
+if (!openedValidPcb) {
+  throw new Error('Failed to open a populated PCB document tab in evaluate_board.js');
+}
 
 // 1. Copper layer count
 let copperLayerCount = 2;
@@ -62,7 +88,18 @@ try {
     if (typeof res.total === 'number') ratlineTotal = res.total;
     if (Array.isArray(res.items)) {
       for (const it of res.items) {
-        ratlines.push({ net: it.net || '', lengthMil: it.length || 0 });
+        const sx = typeof it.startX === 'number' ? it.startX : (it.from && typeof it.from.x === 'number' ? it.from.x : undefined);
+        const sy = typeof it.startY === 'number' ? it.startY : (it.from && typeof it.from.y === 'number' ? it.from.y : undefined);
+        const ex = typeof it.endX === 'number' ? it.endX : (it.to && typeof it.to.x === 'number' ? it.to.x : undefined);
+        const ey = typeof it.endY === 'number' ? it.endY : (it.to && typeof it.to.y === 'number' ? it.to.y : undefined);
+        const itemObj = { net: it.net || '', lengthMil: it.length || 0 };
+        if (sx !== undefined && sy !== undefined && ex !== undefined && ey !== undefined) {
+          itemObj.startX = sx;
+          itemObj.startY = sy;
+          itemObj.endX = ex;
+          itemObj.endY = ey;
+        }
+        ratlines.push(itemObj);
       }
     }
     if (!res.hasMore || !res.nextCursor) break;
@@ -154,10 +191,29 @@ try {
   for (const a of rawAttrs) {
     const layer = safeNum(a.getState_Layer ? a.getState_Layer() : 0, 0);
     if (layer !== 3 && layer !== 4) continue;
-    const valVis = a.getState_ValueVisible ? Boolean(a.getState_ValueVisible()) : false;
-    if (!valVis) continue;
     const key = a.getState_Key ? String(a.getState_Key() || '') : '';
     const val = a.getState_Value ? String(a.getState_Value() || '') : '';
+    const valVis = a.getState_ValueVisible ? Boolean(a.getState_ValueVisible()) : false;
+    if (!valVis) {
+      if (key === 'Designator' && val.trim()) {
+        silkscreens.push({
+          kind: 'attribute',
+          parentPrimitiveId: a.getState_ParentPrimitiveId ? (a.getState_ParentPrimitiveId() || '') : '',
+          key,
+          text: val,
+          layer,
+          x: safeNum(a.getState_X ? a.getState_X() : 0, 0),
+          y: safeNum(a.getState_Y ? a.getState_Y() : 0, 0),
+          fontSize: safeNum(a.getState_FontSize ? a.getState_FontSize() : 35.43, 35.43),
+          lineWidth: safeNum(a.getState_LineWidth ? a.getState_LineWidth() : 5.91, 5.91),
+          alignMode: safeNum(a.getState_AlignMode ? a.getState_AlignMode() : 5, 5),
+          rotation: safeNum(a.getState_Rotation ? a.getState_Rotation() : 0, 0),
+          mirror: a.getState_Mirror ? Boolean(a.getState_Mirror()) : false,
+          visible: false,
+        });
+      }
+      continue;
+    }
     if (!val.trim()) continue;
     silkscreens.push({
       kind: 'attribute',

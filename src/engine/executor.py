@@ -7,10 +7,8 @@
 
 from __future__ import annotations
 
-import base64
 import inspect
 import os
-import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -31,6 +29,7 @@ from src.schemas.board_context import BoardContext
 from src.schemas.engineering_profile import EngineeringProfile, load_engineering_profile
 from src.schemas.layout_plan import LayoutPlan
 
+from .impedance_calc import ImpedancePlan, compute_impedance_plan
 from .legalizer import DeterministicLegalizer, LegalizedLayout
 from .power_calc import PowerNetPlan, compute_power_net_plans
 from .silkscreen import SilkscreenPlan, build_silkscreen_plan
@@ -39,7 +38,6 @@ from .v2_geometry import V2GeometryBundle, build_v2_geometry_bundle
 from src.paths import get_bridge_script_path
 
 APPLY_ROUTE_SCRIPT = get_bridge_script_path("apply_layout_and_route.js")
-IMPORT_SES_SCRIPT = get_bridge_script_path("import_ses_and_pour.js")
 
 LAYER_NAME_TO_EDA_ID: dict[str, int] = {
     "TOP": 1,
@@ -146,6 +144,13 @@ def _compute_connector_shell_keepouts_mil(
             else:
                 y0, y1 = max(smd_ys) + margin, max(tht_ys) - 0.2
 
+        # Guard: NEVER cover any SMD pad (e.g. 24-pin dual-row Type-C whose SMD rows sit between THT shield legs!)
+        if any(
+            (x0 - 0.25) <= sx <= (x1 + 0.25) and (y0 - 0.25) <= sy <= (y1 + 0.25)
+            for sx, sy in smd_pts
+        ):
+            continue
+
         if (x1 - x0) >= 0.8 and (y1 - y0) >= 0.8:
             keepouts.append(
                 {
@@ -171,14 +176,21 @@ def _build_engine_and_staged_plan(
     power_plans: list[PowerNetPlan],
     profile: EngineeringProfile,
     pour_layer_ids: list[int],
+    impedance_plan: ImpedancePlan | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Build ULTRA_FAST engineConfig, stagedPlan, and native PCB_Drc powerRuleConfig."""
-    min_clr_mil = max(6.5, mm_to_mil(context.design_rules.min_clearance_mm) + 1.0)
-    sig_w_mil = round(max(6.0, mm_to_mil(profile.electrical.default_signal_width_mm)), 1)
-    diff_w_mil = round(max(6.0, mm_to_mil(profile.electrical.default_diff_width_mm)), 1)
-    diff_gap_mil = round(max(6.0, mm_to_mil(profile.electrical.default_diff_gap_mm)), 1)
-    via_drill_mil = round(max(12.0, mm_to_mil(profile.routing_and_vias.via_drill_mm)), 1)
-    via_dia_mil = round(max(24.0, mm_to_mil(profile.routing_and_vias.via_diameter_mm)), 1)
+    """Build ULTRA_FAST engineConfig, stagedPlan, and native PCB_Drc powerRuleConfig with stackup impedance rules."""
+    imp = impedance_plan or compute_impedance_plan(context, profile)
+    min_clr_mil = imp.effective_clearance_mil
+    sig_w_mil = imp.effective_signal_width_mil
+    neck_mil = imp.effective_neck_mil
+    clock_w_mil = imp.single_ended_clock_width_mil
+    if imp.is_fine_pitch_board and context.stackup.copper_layer_count >= 4:
+        # JLCPCB 4L free-tier compact 18/12 mil via fits cleanly between 0.40mm QFN & Type-C pads
+        via_drill_mil = 12.0
+        via_dia_mil = 18.0
+    else:
+        via_drill_mil = round(max(12.0, mm_to_mil(profile.routing_and_vias.via_drill_mm)), 1)
+        via_dia_mil = round(max(24.0, mm_to_mil(profile.routing_and_vias.via_diameter_mm)), 1)
     base_via_cost = 25 if plan.via_policy.minimize_vias else 10
 
     # Partition nets strictly by electrical role
@@ -188,6 +200,12 @@ def _build_engine_and_staged_plan(
         diff_nets.add(dp.neg_net)
 
     planned_power_names = {p.net_name for p in power_plans}
+    inner_plane_nets: list[str] = [
+        p.net_name
+        for p in power_plans
+        if p.delivery_mode == "INNER_PLANE" and context.stackup.copper_layer_count >= 4
+    ]
+    inner_plane_set = set(inner_plane_nets)
     stage1_nets: list[str] = []
     power_nets: list[str] = []
     signal_nets: list[str] = []
@@ -197,6 +215,9 @@ def _build_engine_and_staged_plan(
         if n.net_type == "GROUND" or n.name.upper() == "GND":
             continue
         all_non_gnd.append(n.name)
+        if n.name in inner_plane_set:
+            # Plane-carried power rails (e.g. +5V on INNER_2) are connected via vertical plane-drop vias!
+            continue
         if n.name in diff_nets or n.net_type in {"DIFF", "CLOCK", "ANALOG"}:
             stage1_nets.append(n.name)
         elif n.net_type == "POWER" or n.name in planned_power_names:
@@ -204,10 +225,57 @@ def _build_engine_and_staged_plan(
         else:
             signal_nets.append(n.name)
 
-    # On 4-layer boards (TOP / INNER_1=GND / INNER_2=POWER / BOTTOM), confine ULTRA_FAST tracks
-    # strictly to outer signal layers [1, 2] so inner reference/power planes stay 100% unbroken!
+    # Group Stage-1 high-speed nets into compact logical batches (XTAL + 2-4 diff pairs per batch)
+    # so JLCEDA ULTRA_FAST routes coupled 90Ω/100Ω diff pairs cleanly in 1-3s per batch without stalling!
+    stage1_batches: list[dict[str, Any]] = []
+    clk_nets_all = [n.name for n in context.nets if n.net_type == "CLOCK"]
+    if clk_nets_all:
+        stage1_batches.append({"name": "00_XTAL", "nets": clk_nets_all, "pairs": [], "layers": [1]})
+    if context.design_rules.diff_pairs:
+        dp_groups: dict[str, list[Any]] = {}
+        for dp in context.design_rules.diff_pairs:
+            u = dp.name.upper()
+            if u.startswith("UP_TC_"):
+                gk = "01_UP_TC"
+            elif u.startswith("UP_"):
+                gk = "02_UP_CORE"
+            elif u.startswith("TC_"):
+                gk = "03_P4_TC"
+            elif u.startswith("P4_"):
+                gk = "04_P4_CORE"
+            elif u.startswith("P1_"):
+                gk = "05_P1"
+            elif u.startswith("P2_"):
+                gk = "06_P2"
+            elif u.startswith("P3_"):
+                gk = "07_P3"
+            else:
+                parts = u.split("_")
+                gk = f"08_{parts[0]}" if parts else "08_DIFF"
+            dp_groups.setdefault(gk, []).append(dp)
+        for gk in sorted(dp_groups.keys()):
+            dps_in_g = dp_groups[gk]
+            # Keep every batch <= 4 diff pairs (8 nets)
+            for chunk_idx in range(0, len(dps_in_g), 4):
+                chunk = dps_in_g[chunk_idx : chunk_idx + 4]
+                c_nets: list[str] = []
+                for dp in chunk:
+                    c_nets.extend([dp.pos_net, dp.neg_net])
+                suffix = f"_{chunk_idx // 4}" if chunk_idx > 0 else ""
+                stage1_batches.append(
+                    {
+                        "name": f"{gk}{suffix}",
+                        "nets": c_nets,
+                        "pairs": [{"name": dp.name, "p": dp.pos_net, "n": dp.neg_net} for dp in chunk],
+                        "layers": [1, 2],
+                    }
+                )
+
+    # On 4-layer boards (TOP / INNER_1=GND / INNER_2=POWER+LOW_SPEED / BOTTOM):
+    # - High-speed diff pairs & clocks stay strictly on outer signal layers [1, 2] over unbroken INNER_1 GND!
+    # - Low-speed signals & secondary power rails can use [1, 2, 16] (NEVER 15 = INNER_1 solid GND!)
     is_4l_plane_stackup = context.stackup.copper_layer_count == 4
-    route_layers_4l = [1, 2]
+    route_layers_4l_sig = [1, 2, 16] if (is_4l_plane_stackup and len(context.design_rules.diff_pairs) >= 6) else [1, 2]
 
     # Strictly calculated per-power-net classes (pad-bounded + IPC-2152!)
     power_classes: list[dict[str, Any]] = []
@@ -223,7 +291,7 @@ def _build_engine_and_staged_plan(
             "viaCost": max(10, base_via_cost - 6),
         }
         if is_4l_plane_stackup:
-            p_cls["layers"] = route_layers_4l
+            p_cls["layers"] = route_layers_4l_sig
         power_classes.append(p_cls)
         # On 4+ layer boards, cap native Track.defaultValue at <= 92% of min_pad_escape_mm so
         # native DRC & fallback FASTER never deadlock on fine-pitch 0.5-0.65mm IC pins.
@@ -248,8 +316,8 @@ def _build_engine_and_staged_plan(
             {
                 "name": "ZP_CLOCK",
                 "nets": clk_nets,
-                "width": sig_w_mil,
-                "neck": 6.0,
+                "width": clock_w_mil,
+                "neck": neck_mil,
                 "priority": 100,
                 "viaCost": 500,
                 "layers": [1],
@@ -261,19 +329,20 @@ def _build_engine_and_staged_plan(
                 "name": "ZP_ANALOG",
                 "nets": analog_nets,
                 "width": sig_w_mil,
-                "neck": 6.0,
+                "neck": neck_mil,
                 "priority": 95,
                 "viaCost": 300,
                 "layers": [1],
             }
         )
     if not stage1_classes and stage1_nets:
+        default_hs_w = imp.diff_rules[0].width_mil if imp.diff_rules else sig_w_mil
         stage1_classes.append(
             {
                 "name": "ZP_HS_DEFAULT",
                 "nets": stage1_nets,
-                "width": diff_w_mil,
-                "neck": 6.0,
+                "width": default_hs_w,
+                "neck": neck_mil,
                 "priority": 95,
                 "viaCost": 300,
                 "layers": [1, 2],
@@ -284,32 +353,31 @@ def _build_engine_and_staged_plan(
         "name": "ZP_SIGNAL",
         "nets": ["*"],
         "width": sig_w_mil,
-        "neck": 6.0,
+        "neck": neck_mil,
         "priority": 50,
         "viaCost": base_via_cost,
     }
     if is_4l_plane_stackup:
-        sig_cls["layers"] = route_layers_4l
+        sig_cls["layers"] = route_layers_4l_sig
     signal_classes = [sig_cls]
 
     extra_pairs: list[dict[str, str]] = []
     pair_classes: list[dict[str, Any]] = []
     if context.design_rules.diff_pairs:
-        pair_names: list[str] = []
         for dp in context.design_rules.diff_pairs:
             extra_pairs.append({"name": dp.name, "p": dp.pos_net, "n": dp.neg_net})
-            pair_names.append(dp.name)
-        pair_classes.append(
-            {
-                "name": "ZP_DIFF",
-                "pairs": pair_names,
-                "width": diff_w_mil,
-                "gap": min(6.0, diff_gap_mil),
-                "guard": 8.0,
-                "viaCost": 400,
-                "layers": [1, 2],
-            }
-        )
+        for drule in imp.diff_rules:
+            pair_classes.append(
+                {
+                    "name": drule.group_name,
+                    "pairs": list(drule.pair_names),
+                    "width": drule.width_mil,
+                    "gap": drule.gap_mil,
+                    "guard": drule.guard_mil,
+                    "viaCost": drule.via_cost,
+                    "layers": list(drule.layers),
+                }
+            )
 
     rules_dict: dict[str, Any] = {
         "clearance": round(min_clr_mil, 2),
@@ -342,7 +410,9 @@ def _build_engine_and_staged_plan(
         "enabled": context.stackup.copper_layer_count <= 4,
         "powerRoutingOrder": effective_order,
         "allNonGndNets": all_non_gnd,
+        "innerPlaneNets": inner_plane_nets,
         "stage1Nets": stage1_nets,
+        "stage1Batches": stage1_batches,
         "signalNets": signal_nets,
         "powerNets": power_nets,
         "stage1Classes": stage1_classes,
@@ -350,10 +420,23 @@ def _build_engine_and_staged_plan(
         "powerClasses": power_classes,
     }
 
+    diff_rule_mm: dict[str, float] | None = None
+    if imp.diff_rules:
+        # Use primary high-speed diff pair geometry (e.g. 90Ω USB 5mil/5mil) for native JLCEDA Differential Pair rule
+        r0 = imp.diff_rules[0]
+        diff_rule_mm = {
+            "widthMm": r0.width_mm,
+            "gapMm": r0.gap_mm,
+            "targetOhm": r0.target_impedance_ohm,
+        }
+
     power_rule_config: dict[str, Any] = {
         "thermalSpokeWidthMm": profile.electrical.thermal_spoke_width_mm,
         "padConnections": pad_connections,
         "powerNets": power_rule_nets,
+        "signalTrackMm": round(sig_w_mil * 0.0254, 4),
+        "minTrackMm": round(neck_mil * 0.0254, 4),
+        "diffPairRule": diff_rule_mm,
     }
 
     return engine_cfg, staged_plan, power_rule_config
@@ -380,7 +463,7 @@ class LayoutEngineExecutor:
         context: BoardContext,
         plan: LayoutPlan,
         output_project_dir: str | Path,
-        router_preference: Literal["builtin", "freerouting", "none"] = "builtin",
+        router_preference: Literal["builtin", "none"] = "builtin",
         autoroute_timeout_sec: int = 120,
         headless: bool = True,
         keep_open: bool = False,
@@ -395,8 +478,9 @@ class LayoutEngineExecutor:
         t0 = time.perf_counter()
         warnings: list[str] = []
 
-        # 1. Deterministic IPC-2152 + Pad-Bounded Power Calculation
+        # 1. Deterministic IPC-2152 + Pad-Bounded Power Calculation & Stackup Impedance Plan
         power_plans = compute_power_net_plans(context, plan, self.profile)
+        impedance_plan = compute_impedance_plan(context, self.profile)
 
         # 2. Deterministic V2 Legalization (zero LLM coordinates)
         legalized = self.legalizer.legalize(context, plan)
@@ -437,35 +521,29 @@ class LayoutEngineExecutor:
         pour_poly_mil = _build_pour_polygon_mil(context, inset_mm=self.profile.mechanical.pour_board_inset_mm)
 
         engine_config, staged_plan, power_rule_config = _build_engine_and_staged_plan(
-            context, plan, power_plans, self.profile, pour_layer_ids
+            context, plan, power_plans, self.profile, pour_layer_ids, impedance_plan=impedance_plan
         )
         shell_keepouts = _compute_connector_shell_keepouts_mil(context, legalized)
 
-        freerouting_jar = os.environ.get("FREEROUTING_JAR_PATH", "").strip()
-        java_bin = os.environ.get("JAVA_BIN", "java").strip() or "java"
-
-        use_freerouting = router_preference == "freerouting" and bool(freerouting_jar and Path(freerouting_jar).exists())
-        if router_preference == "freerouting" and not use_freerouting:
-            warnings.append(
-                "FREEROUTING_JAR_PATH 未配置或文件不存在，自动降级回嘉立创内置异步自动布线通道 (lceda_builtin)。"
-            )
-
-        effective_router_mode = "export_dsn" if use_freerouting else ("none" if router_preference == "none" else "builtin")
-        # Smart stackup-aware router selection:
-        # - 2L boards: ULTRA_FAST (2) staged pipeline
-        # - 4L dual-side small/medium boards (<= 24 comps with BOTTOM SMD): FASTER (0) handles dual-side SMD + THT seamlessly
-        # - 4L single-side or dense (> 24 comps) boards: ULTRA_FAST (2) confined to [1, 2] (15x faster + full width ladders + unbroken inner planes!)
-        # - 6+L boards with inner signal layers: FASTER (0)
+        # Pure JLCEDA-native routing (zero external Java/FreeRouting dependencies):
+        # - 2L boards & sparse 4L boards: native JLCEDA ULTRA_FAST (2) staged pipeline
+        # - Dense 4L+ boards: native JLCEDA ULTRA_FAST joint on [1, 2, 16] keeping INNER_1 GND unbroken
+        #   (for dense 4L+ high-speed boards, prefer the V3 4-command exoskeleton + official easyeda-cli workflow!)
         has_bottom_smd = any(
             p.layer == "BOTTOM" and cat_by_des.get(p.designator) != "MOUNTING"
             for p in legalized.placements.values()
         )
-        use_faster_4l = (
+        is_dense_4l_plus = (
             context.stackup.copper_layer_count >= 6
-            or (context.stackup.copper_layer_count == 4 and has_bottom_smd and len(context.components) <= 24)
+            or (
+                context.stackup.copper_layer_count == 4
+                and (has_bottom_smd or len(context.design_rules.diff_pairs) >= 8)
+            )
         )
-        route_optimization = 0 if use_faster_4l else 2
-        if use_faster_4l:
+
+        effective_router_mode = "none" if router_preference == "none" else "builtin"
+        route_optimization = 0 if context.stackup.copper_layer_count >= 6 else 2
+        if is_dense_4l_plus:
             staged_plan["enabled"] = False
 
         out_dir = Path(output_project_dir).resolve()
@@ -536,9 +614,9 @@ class LayoutEngineExecutor:
             "watchDelayMs": int(watch_delay_ms) if not headless else 0,
             "autoRouteTimeoutMs": autoroute_timeout_sec * 1000,
         }
-        invoke_timeout_ms = max(240000, (autoroute_timeout_sec + 150) * 1000)
+        invoke_timeout_ms = max(420000, (autoroute_timeout_sec + 240) * 1000)
 
-        def _run_session_pipeline(session_id: str) -> tuple[dict[str, Any], Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"], str, list[dict[str, Any]], bool]:
+        def _run_session_pipeline(session_id: str) -> tuple[dict[str, Any], Literal["lceda_builtin", "placement_only_fallback"], str, list[dict[str, Any]], bool]:
             res_local = self.cli.invoke_file(
                 session_id,
                 APPLY_ROUTE_SCRIPT,
@@ -548,46 +626,10 @@ class LayoutEngineExecutor:
             r_info = res_local.get("routingInfo") or {}
             p_res = list(res_local.get("pourResults") or [])
             sv = bool(res_local.get("saved", False))
-            r_backend: Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"] = (
-                r_info.get("backend")
-                if r_info.get("backend") in {"lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"}
-                else "placement_only_fallback"
+            r_backend: Literal["lceda_builtin", "placement_only_fallback"] = (
+                "lceda_builtin" if r_info.get("backend") == "lceda_builtin" else "placement_only_fallback"
             )
             r_state = str(r_info.get("state") or "unknown")
-
-            if use_freerouting and r_info.get("dsnBase64"):
-                work_dsn_dir = out_dir.parent / "_freerouting_tmp"
-                work_dsn_dir.mkdir(parents=True, exist_ok=True)
-                dsn_file = work_dsn_dir / "board.dsn"
-                ses_file = work_dsn_dir / "board.ses"
-                dsn_file.write_bytes(base64.b64decode(r_info["dsnBase64"]))
-                proc = subprocess.run(
-                    [java_bin, "-jar", freerouting_jar, "-de", str(dsn_file), "-do", str(ses_file), "-mp", "20"],
-                    capture_output=True,
-                    text=True,
-                    timeout=autoroute_timeout_sec,
-                )
-                if proc.returncode == 0 and ses_file.exists():
-                    ses_b64 = base64.b64encode(ses_file.read_bytes()).decode("ascii")
-                    imp_res = self.cli.invoke_file(
-                        session_id,
-                        IMPORT_SES_SCRIPT,
-                        args={
-                            "boardName": context.project.board_name,
-                            "sesBase64": ses_b64,
-                            "pourLayers": pour_layer_ids,
-                            "pourPolygonMil": pour_poly_mil,
-                        },
-                        timeout_ms=90000,
-                    )
-                    r_backend = "freerouting_dsn_ses"
-                    r_state = "completed" if imp_res.get("imported") else "ses_import_failed"
-                    p_res = list(imp_res.get("pourResults") or [])
-                    sv = bool(imp_res.get("saved", False))
-                else:
-                    warnings.append(f"Freerouting 执行失败 (rc={proc.returncode}): {proc.stderr[:200]}")
-                    r_backend = "placement_only_fallback"
-                    r_state = "failed"
 
             if res_local.get("applyErrors"):
                 warnings.extend([str(e) for e in res_local["applyErrors"]])
@@ -723,9 +765,12 @@ class LayoutEngineExecutor:
                 "enabled": silk_plan.enabled,
                 "plannedDesignators": len(silk_plan.designators),
                 "plannedPinoutLabels": len(silk_plan.pinout_labels),
+                "plannedPortLabels": len(silk_plan.port_labels),
+                "plannedHiddenCrowded": silk_plan.hidden_crowded_count,
                 "plannedFallbackCount": silk_plan.fallback_count,
                 **(res.get("silkscreenStats") or {}),
             },
+            "impedancePlan": impedance_plan.to_traceable_dict(),
             "liveWatch": {
                 "enabled": not headless,
                 "keepOpen": bool(keep_open and not headless),

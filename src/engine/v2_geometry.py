@@ -11,7 +11,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from shapely.geometry import MultiPoint, MultiPolygon, Point, Polygon, box as shapely_box
+from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, box as shapely_box
 from shapely.ops import unary_union
 
 from src.bridge.units import mm_to_mil
@@ -136,6 +136,55 @@ def _build_pad_obstacles(
     return obs
 
 
+def _build_exact_pad_boxes(
+    context: BoardContext,
+    legalized: LegalizedLayout,
+) -> list[tuple[int, str | None, Polygon]]:
+    """Return (layer_id_or_12, net, exact_pad_polygon) for accurate stub clearance without circular over-inflation."""
+    comp_map = {c.designator: c for c in context.components}
+    boxes: list[tuple[int, str | None, Polygon]] = []
+    for des, placed in legalized.placements.items():
+        comp = comp_map.get(des)
+        if not comp:
+            continue
+        comp_layer = 2 if placed.layer == "BOTTOM" else 1
+        rot_mod = abs(round(placed.rotation_deg)) % 180
+        for pin in comp.pins:
+            pt = placed.pin_world_coords.get(pin.pad_number)
+            if not pt:
+                continue
+            pw = pin.pad_width_mm or 0.5
+            ph = pin.pad_height_mm or 0.5
+            if rot_mod == 90:
+                pw, ph = ph, pw
+            lay = 12 if pin.is_through_hole else comp_layer
+            boxes.append((lay, pin.net, shapely_box(pt[0] - pw * 0.5, pt[1] - ph * 0.5, pt[0] + pw * 0.5, pt[1] + ph * 0.5)))
+    return boxes
+
+
+def _is_stub_clear_of_other_pads(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    stub_layer_id: int,
+    via_net: str,
+    exact_pad_boxes: list[tuple[int, str | None, Polygon]],
+    stub_clear_radius_mm: float = 0.16,
+) -> bool:
+    """Verify the entire pad->via copper stub stays clear of every same-layer/THT different-net pad."""
+    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
+        return True
+    stub_poly = LineString([p1, p2]).buffer(stub_clear_radius_mm)
+    net_u = via_net.upper()
+    for lay, pnet, pbox in exact_pad_boxes:
+        if lay != 12 and lay != stub_layer_id:
+            continue
+        if pnet and pnet.upper() == net_u:
+            continue
+        if stub_poly.intersects(pbox):
+            return False
+    return True
+
+
 def _is_via_clear(
     x: float,
     y: float,
@@ -258,11 +307,32 @@ def build_v2_geometry_bundle(
     if not board_poly.is_valid:
         board_poly = board_poly.buffer(0)
 
-    clr = max(context.design_rules.min_clearance_mm, 0.20)
-    via_d = max(profile.routing_and_vias.via_diameter_mm, context.design_rules.min_via_diameter_mm)
-    via_h = max(profile.routing_and_vias.via_drill_mm, context.design_rules.min_via_drill_mm)
+    clr = max(context.design_rules.min_clearance_mm, 0.16 if context.stackup.copper_layer_count >= 4 else 0.20)
+    smd_pitches = [
+        p.min_adj_pitch_mm
+        for c in context.components
+        if c.category_hint != "MOUNTING"
+        for p in c.pins
+        if not p.is_through_hole and p.min_adj_pitch_mm is not None and p.min_adj_pitch_mm > 0.1
+    ]
+    is_fine_pitch_4l = bool(
+        context.stackup.copper_layer_count >= 4
+        and smd_pitches
+        and min(smd_pitches) <= 0.55
+    )
+    if is_fine_pitch_4l:
+        # JLCPCB 4L free-tier compact via (18/12 mil = 0.457/0.305 mm) fits cleanly between 0.40-0.50mm QFN/Type-C pads!
+        via_h = max(0.3048, min(profile.routing_and_vias.via_drill_mm, 0.3048))
+        via_d = max(0.4572, min(profile.routing_and_vias.via_diameter_mm, 0.4572), via_h + 0.1524)
+        pad_via_clear = clr + 0.08
+        min_via_spacing = via_d + 0.28
+    else:
+        via_d = max(profile.routing_and_vias.via_diameter_mm, context.design_rules.min_via_diameter_mm)
+        via_h = max(profile.routing_and_vias.via_drill_mm, context.design_rules.min_via_drill_mm)
+        pad_via_clear = clr + 0.14
+        min_via_spacing = via_d + 0.55
     via_r = via_d * 0.5
-    safe_via_board = board_poly.buffer(-(via_r + 0.65))
+    safe_via_board = board_poly.buffer(-(via_r + 0.55))
     safe_pour_board = board_poly.buffer(-profile.mechanical.pour_board_inset_mm)
 
     hole_obs = [
@@ -270,8 +340,8 @@ def build_v2_geometry_bundle(
         for h in context.board.mounting_holes
     ]
     # Strict via-to-pad clearance (zero via-in-SMD-pad!)
-    pad_obs = _build_pad_obstacles(context, legalized, clearance_mm=clr + 0.14)
-    min_via_spacing = via_d + 0.55
+    pad_obs = _build_pad_obstacles(context, legalized, clearance_mm=pad_via_clear)
+    exact_pad_boxes = _build_exact_pad_boxes(context, legalized)
 
     # Track crystal keepout polygons so board stitching vias don't enter crystal no-pour interior
     crystal_no_pour_polys: list[Polygon] = []
@@ -602,12 +672,7 @@ def build_v2_geometry_bundle(
                         bundle.stage1_vias + bundle.crystal_fence_vias,
                         crystal_no_pour_polys,
                         min_via_spacing,
-                    ):
-                        # Verify midpoint of stub does not clip any non-GND pad obstacle
-                        mx, my = (gpt[0] + vx) * 0.5, (gpt[1] + vy) * 0.5
-                        mid_pt = Point(mx, my).buffer(0.10)
-                        if any(pnet != "GND" and mid_pt.intersects(ppoly) for _, pnet, ppoly in pad_obs):
-                            continue
+                    ) and _is_stub_clear_of_other_pads(gpt, (vx, vy), ic_layer_id, "GND", exact_pad_boxes, stub_clear_radius_mm=0.14):
                         bundle.stage1_vias.append(
                             ViaSpec(
                                 net="GND",
@@ -719,6 +784,19 @@ def build_v2_geometry_bundle(
         else:
             ep_back_ko = ep_pl.body_polygon.buffer(0.15, join_style="mitre").intersection(safe_pour_board)
         if isinstance(ep_back_ko, Polygon) and not ep_back_ko.is_empty:
+            # Skip opposite-layer NO_WIRES if the EP is pure SMD (no footprint-embedded through-hole vias)
+            # AND active opposite-layer SMD parts (e.g. BACKSIDE_UNDER_IC decoupling caps C12..C23) sit underneath!
+            opp_side_name = "BOTTOM" if ep_pl.layer == "TOP" else "TOP"
+            ep_has_tht_vias = bool(ep_p is not None and ep_p.is_through_hole)
+            ic_shadow = ep_pl.body_polygon.buffer(0.6)
+            has_opp_smd_under = any(
+                pl_o.designator != c_ep.designator
+                and pl_o.layer == opp_side_name
+                and pl_o.body_polygon.intersects(ic_shadow)
+                for pl_o in legalized.placements.values()
+            )
+            if not ep_has_tht_vias and has_opp_smd_under:
+                continue
             bundle.crystal_keepouts.append(
                 KeepoutZoneSpec(
                     name=f"_ZP_EP_BACK_NOWIRES_{c_ep.designator}",
@@ -826,6 +904,69 @@ def build_v2_geometry_bundle(
                     )
                 )
                 next_priority += 1
+
+                # Drop dedicated short vertical plane-drop vias from every SMD pad on this INNER_PLANE power net
+                # straight down to INNER_2 (layer 16) so the router never wastes surface area drawing +5V spiderwebs!
+                pwr_drop_vias: list[ViaSpec] = []
+                for c_pwr in context.components:
+                    if c_pwr.designator not in legalized.placements:
+                        continue
+                    pl_pwr = legalized.placements[c_pwr.designator]
+                    p_layer_id = 2 if pl_pwr.layer == "BOTTOM" else 1
+                    for pp in c_pwr.pins:
+                        if pp.net != pspec.net_name or pp.is_through_hole:
+                            continue
+                        ppt = pl_pwr.pin_world_coords.get(pp.pad_number)
+                        if not ppt:
+                            continue
+                        # Outward direction away from component body center
+                        ox = ppt[0] - pl_pwr.x_mm
+                        oy = ppt[1] - pl_pwr.y_mm
+                        base_ang_p = math.atan2(oy, ox) if math.hypot(ox, oy) > 0.05 else 0.0
+                        placed_pdrop = False
+                        for r_off in (0.95, 1.25, 1.55, 1.90, 2.25):
+                            for k in range(16):
+                                step = ((k + 1) // 2) * (1 if k % 2 == 1 else -1) if k > 0 else 0
+                                ang = base_ang_p + step * (math.pi / 8.0)
+                                vx = ppt[0] + r_off * math.cos(ang)
+                                vy = ppt[1] + r_off * math.sin(ang)
+                                if not inner_poly.contains(Point(vx, vy)):
+                                    continue
+                                if _is_via_clear(
+                                    vx,
+                                    vy,
+                                    via_r,
+                                    safe_via_board,
+                                    hole_obs,
+                                    pad_obs,
+                                    bundle.stage1_vias + bundle.crystal_fence_vias + pwr_drop_vias,
+                                    crystal_no_pour_polys,
+                                    min_via_spacing,
+                                ) and _is_stub_clear_of_other_pads(
+                                    ppt,
+                                    (vx, vy),
+                                    p_layer_id,
+                                    pspec.net_name,
+                                    exact_pad_boxes,
+                                    stub_clear_radius_mm=0.14,
+                                ):
+                                    vs_p = ViaSpec(
+                                        net=pspec.net_name,
+                                        x_mm=round(vx, 4),
+                                        y_mm=round(vy, 4),
+                                        drill_mm=via_h,
+                                        diameter_mm=via_d,
+                                        via_type=0,  # VIA
+                                        role="INNER_PLANE_DROP",
+                                        stub_from_mm=(round(ppt[0], 4), round(ppt[1], 4)),
+                                        stub_layer_id=p_layer_id,
+                                    )
+                                    pwr_drop_vias.append(vs_p)
+                                    bundle.stage1_vias.append(vs_p)
+                                    placed_pdrop = True
+                                    break
+                            if placed_pdrop:
+                                break
 
     # ---------------- 4. Board Perimeter & Open-Area SUTURE Stitching Via Candidates ----------------
     if profile.routing_and_vias.enable_board_stitching_vias:

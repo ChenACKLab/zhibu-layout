@@ -1007,29 +1007,20 @@ let finalFriendly = {json.dumps(friendly_name, ensure_ascii=False)};
 let finalTeamUuid = __selectedTeam.uuid;
 let finalFolderUuid = {json.dumps(folder_uuid) if folder_uuid else 'null'};
 
+// Reliable full-fidelity cloud clone via in-memory .epro2 export -> importProjectByProjectFile
+// (JLCEDA Cloud v4.1.128 dmt_Project.copyProject can silently truncate multi-board projects!).
+let projFile = null;
 try {{
-  const copied = await eda.dmt_Project.copyProject(
-    {json.dumps(source_uuid)},
-    __selectedTeam.uuid,
-    {json.dumps(folder_uuid) if folder_uuid else 'undefined'},
-    finalFriendly,
-    {json.dumps(slug)}
-  );
-  if (copied) newUuid = String(copied);
+  await eda.dmt_Project.openProject({json.dumps(source_uuid)});
+  await eda.dmt_Project.waitForReady({json.dumps(source_uuid)}, 25000);
+  projFile = await eda.sys_FileManager.getProjectFile({json.dumps(slug)});
 }} catch (_) {{}}
-
-// Reliable zero-disk fallback when dmt_Project.copyProject is unavailable / returns empty:
-// download source cloud project into an in-memory File and import it as a brand-new Cloud project!
-if (!newUuid) {{
-  let projFile = await eda.sys_FileManager.getProjectFileByProjectUuid({json.dumps(source_uuid)}, {json.dumps(slug)});
-  if (!projFile) {{
-    await eda.dmt_Project.openProject({json.dumps(source_uuid)});
-    await eda.dmt_Project.waitForReady({json.dumps(source_uuid)}, 20000);
-    projFile = await eda.sys_FileManager.getProjectFile({json.dumps(slug)});
-  }}
-  if (!projFile) {{
-    throw new Error('Could not export source cloud project for cloning: ' + {json.dumps(source_uuid)});
-  }}
+if (!projFile) {{
+  try {{
+    projFile = await eda.sys_FileManager.getProjectFileByProjectUuid({json.dumps(source_uuid)}, {json.dumps(slug)});
+  }} catch (_) {{}}
+}}
+if (projFile) {{
   const saveTo = Object.assign({{ newProjectOwnerTeamUuid: __selectedTeam.uuid }}, {json.dumps(save_to_base, ensure_ascii=False)});
   let imported = await eda.sys_FileManager.importProjectByProjectFile(projFile, 'JLCEDA Pro', undefined, saveTo);
   if (!imported || !imported.uuid) {{
@@ -1039,22 +1030,35 @@ if (!newUuid) {{
     }});
     imported = await eda.sys_FileManager.importProjectByProjectFile(projFile, 'JLCEDA Pro', undefined, retrySaveTo);
   }}
-  if (!imported || !imported.uuid) {{
-    throw new Error('Cloud clone fallback importProjectByProjectFile returned empty for source ' + {json.dumps(source_uuid)});
+  if (imported && imported.uuid) {{
+    newUuid = String(imported.uuid);
+    if (imported.friendlyName) finalFriendly = String(imported.friendlyName);
+    if (imported.teamUuid) finalTeamUuid = String(imported.teamUuid);
+    if (imported.folderUuid) finalFolderUuid = String(imported.folderUuid);
   }}
-  newUuid = String(imported.uuid);
-  if (imported.friendlyName) finalFriendly = String(imported.friendlyName);
-  if (imported.teamUuid) finalTeamUuid = String(imported.teamUuid);
-  if (imported.folderUuid) finalFolderUuid = String(imported.folderUuid);
-}} else {{
-  await new Promise((r) => setTimeout(r, 1200));
+}}
+if (!newUuid) {{
   try {{
-    const brief = await eda.dmt_Project.getProjectInfo(newUuid);
-    if (brief && brief.friendlyName) finalFriendly = String(brief.friendlyName);
-    if (brief && brief.teamUuid) finalTeamUuid = String(brief.teamUuid);
-    if (brief && brief.folderUuid) finalFolderUuid = String(brief.folderUuid);
+    const copied = await eda.dmt_Project.copyProject(
+      {json.dumps(source_uuid)},
+      __selectedTeam.uuid,
+      {json.dumps(folder_uuid) if folder_uuid else 'undefined'},
+      finalFriendly,
+      {json.dumps(slug)}
+    );
+    if (copied) newUuid = String(copied);
   }} catch (_) {{}}
 }}
+if (!newUuid) {{
+  throw new Error('Could not clone source cloud project: ' + {json.dumps(source_uuid)});
+}}
+await new Promise((r) => setTimeout(r, 1500));
+try {{
+  const brief = await eda.dmt_Project.getProjectInfo(newUuid);
+  if (brief && brief.friendlyName) finalFriendly = String(brief.friendlyName);
+  if (brief && brief.teamUuid) finalTeamUuid = String(brief.teamUuid);
+  if (brief && brief.folderUuid) finalFolderUuid = String(brief.folderUuid);
+}} catch (_) {{}}
 return {{
   uuid: newUuid,
   friendlyName: finalFriendly,

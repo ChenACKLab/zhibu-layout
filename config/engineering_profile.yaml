@@ -17,6 +17,7 @@ electrical:
   power_pad_connection: "auto_by_current"  # 可选: "thermal_relief" | "direct_connect" | "auto_by_current"
   direct_connect_current_threshold_a: 2.0  # 仅在 auto_by_current 时生效: >= 2A 用全连接, < 2A 用十字花
   thermal_spoke_width_mm: 0.30        # 十字花花桥线宽 (mm)
+  stackup_impedance_preset: "auto"    # 自动匹配嘉立创 4L-7628 / 4L-3313 / 2L-1.6mm 阻抗叠层
 
 # 2. 机械与 DFM 安全净空
 mechanical:
@@ -51,3 +52,6 @@ silkscreen:
   designator_line_width_mm: 0.15       # ~6 mil
   allowed_rotations_deg: [0, 90]       # 严禁 180/270 倒置文字
   add_header_pinout_labels: true       # 为板边排针补充引脚网络功能丝印
+  add_port_function_labels: true       # 自动为 USB / Type-C / 供电接口补充 HOST/5V IN/P1~P3 等功能丝印
+  hide_crowded_passive_designators: true  # 高密度板自动隐藏放不下会乱飘的 0402/0603 小阻容位号（大厂成品风）
+  max_passive_designator_drift_mm: 2.5 # 小阻容位号距本体最大允许漂移距离 (mm)

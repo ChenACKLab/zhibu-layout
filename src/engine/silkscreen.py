@@ -58,6 +58,7 @@ class SilkscreenDesignatorSpec:
     font_size_mm: float
     line_width_mm: float
     mirror: bool = False
+    visible: bool = True
     placement_mode: str = "exterior"
     fallback_candidates: list[tuple[float, float, int]] = field(default_factory=list)
 
@@ -73,6 +74,7 @@ class SilkscreenDesignatorSpec:
             "fontSizeMil": round(mm_to_mil(self.font_size_mm), 2),
             "lineWidthMil": round(mm_to_mil(self.line_width_mm), 2),
             "mirror": bool(self.mirror),
+            "visible": bool(self.visible),
             "placementMode": self.placement_mode,
             "fallbackCandidates": [
                 {
@@ -129,6 +131,8 @@ class SilkscreenPlan:
     enabled: bool = True
     designators: list[SilkscreenDesignatorSpec] = field(default_factory=list)
     pinout_labels: list[HeaderPinoutLabelSpec] = field(default_factory=list)
+    port_labels: list[HeaderPinoutLabelSpec] = field(default_factory=list)
+    hidden_crowded_count: int = 0
     fallback_count: int = 0
 
     def to_eda_mil(self) -> dict[str, Any]:
@@ -136,6 +140,8 @@ class SilkscreenPlan:
             "enabled": bool(self.enabled),
             "designators": [d.to_eda_mil() for d in self.designators],
             "pinoutLabels": [p.to_eda_mil() for p in self.pinout_labels],
+            "portLabels": [p.to_eda_mil() for p in self.port_labels],
+            "hiddenCrowdedCount": int(self.hidden_crowded_count),
             "fallbackCount": int(self.fallback_count),
         }
 
@@ -282,6 +288,41 @@ def infer_led_function_label(comp: ComponentInfo) -> str | None:
     return None
 
 
+def infer_port_function_label(comp: ComponentInfo) -> str | None:
+    """Infer crisp human-readable functional port silkscreen (HOST / 5V IN / P1..P4 / TYPE-C / USB / DC IN)
+    for external interface connectors so assembled boards are immediately self-documenting!
+    """
+    if comp.category_hint != "INTERFACE_CONN" or not comp.pins:
+        return None
+    text = f"{comp.name} {comp.footprint}".upper()
+    nets_list = [str(p.net or "").upper() for p in comp.pins if p.net]
+    if not nets_list:
+        return None
+    nets_str = " ".join(nets_list)
+    has_data = any(
+        re.search(r"(DP|DM|D\+|D-|SSTX|SSRX|TC_TX|TC_RX|TXD|RXD|SWD|CAN|ETH|HDMI)", n)
+        for n in nets_list
+    )
+
+    if any(k in nets_str for k in ("VBUS_HOST", "UP_TC", "UP_DP", "UP_DM", "UP_SS")):
+        return "HOST"
+    if any(k in nets_str for k in ("VBUS_AUX", "AUX_CC", "DC_IN", "PWR_IN")) and not has_data:
+        return "5V IN" if ("5V" in nets_str or "VBUS" in nets_str or "TYPE-C" in text or "USB" in text) else "PWR IN"
+    m_port = re.search(r"(?:^| )(?:VBUS_|)P([1-8])(?:_|$| )", nets_str)
+    if m_port:
+        pnum = m_port.group(1)
+        if "TYPE-C" in text or "USB-C" in text or "USBC" in text:
+            return f"C-P{pnum}"
+        return f"USB{pnum}"
+    if "TYPE-C" in text or "USB-C" in text or "USBC" in text:
+        return "5V IN" if not has_data else "USB-C"
+    if "USB" in text:
+        return "USB"
+    if any(k in text for k in ("DC-005", "XT30", "XT60")):
+        return "PWR IN"
+    return None
+
+
 def _min_pin_pitch_mm(placed: PlacedComponent) -> float | None:
     pts = list(placed.pin_world_coords.values())
     if len(pts) < 2:
@@ -363,8 +404,10 @@ def _collect_designator_candidates(
 def build_silkscreen_plan(
     context: BoardContext,
     legalized: LegalizedLayout,
-    v2_geom: V2GeometryBundle,
+    v2_geom: V2GeometryBundle | None,
     profile: EngineeringProfile,
+    *,
+    live_vias_mm: list[tuple[float, float, float]] | None = None,
 ) -> SilkscreenPlan:
     """Compute zero-collision, zero-upside-down silkscreen plan for all components and THT headers."""
     cfg = profile.silkscreen
@@ -420,17 +463,26 @@ def build_silkscreen_plan(
         static_obs[TOP_SILKSCREEN_LAYER].append(hdisk)
         static_obs[BOTTOM_SILKSCREEN_LAYER].append(hdisk)
 
-    # Hard V2 vias (stage1 + crystal fence) block both sides
-    for v in v2_geom.stage1_vias + v2_geom.crystal_fence_vias:
+    # Hard V2 vias (stage1 + crystal fence) + live board vias block both sides
+    hard_vias = (v2_geom.stage1_vias + v2_geom.crystal_fence_vias) if v2_geom is not None else []
+    for v in hard_vias:
         vdisk = Point(v.x_mm, v.y_mm).buffer(v.diameter_mm * 0.5 + 0.18, quad_segs=6)
+        static_obs[TOP_SILKSCREEN_LAYER].append(vdisk)
+        static_obs[BOTTOM_SILKSCREEN_LAYER].append(vdisk)
+    for vx, vy, vdia in live_vias_mm or []:
+        vdisk = Point(vx, vy).buffer(max(0.3, vdia) * 0.5 + 0.18, quad_segs=6)
         static_obs[TOP_SILKSCREEN_LAYER].append(vdisk)
         static_obs[BOTTOM_SILKSCREEN_LAYER].append(vdisk)
 
     # Soft obstacles: candidate stitching vias (may or may not be placed)
-    stitch_disks = [
-        Point(v.x_mm, v.y_mm).buffer(v.diameter_mm * 0.5 + 0.15, quad_segs=5)
-        for v in v2_geom.stitching_via_candidates
-    ]
+    stitch_disks = (
+        [
+            Point(v.x_mm, v.y_mm).buffer(v.diameter_mm * 0.5 + 0.15, quad_segs=5)
+            for v in v2_geom.stitching_via_candidates
+        ]
+        if v2_geom is not None
+        else []
+    )
     stitch_tree = STRtree(stitch_disks) if stitch_disks else None
 
     static_trees: dict[int, STRtree | None] = {
@@ -465,17 +517,38 @@ def build_silkscreen_plan(
     )
 
     designator_specs: list[SilkscreenDesignatorSpec] = []
+    hidden_crowded_count = 0
     fallback_count = 0
+    is_dense_board = len(target_items) >= 35
+    hide_crowded_passives = bool(cfg.hide_crowded_passive_designators and is_dense_board)
+    max_passive_drift = float(cfg.max_passive_designator_drift_mm)
 
     for comp, placed in target_items:
         layer_id = BOTTOM_SILKSCREEN_LAYER if placed.layer == "BOTTOM" else TOP_SILKSCREEN_LAYER
         is_mirror = layer_id == BOTTOM_SILKSCREEN_LAYER
         text = comp.designator
+        bw_c = placed.body_polygon.bounds[2] - placed.body_polygon.bounds[0]
+        bh_c = placed.body_polygon.bounds[3] - placed.body_polygon.bounds[1]
+        is_small_passive = (
+            comp.category_hint in {"PASSIVE", "DECOUPLING_CAP"}
+            and comp.mount_type == "SMD"
+            and max(bw_c, bh_c) <= 2.8
+        )
 
         candidates = _collect_designator_candidates(placed, text, font_mm, allowed_rots)
         scored_valid: list[tuple[float, float, float, int, str, Polygon]] = []
 
-        other_bodies = [poly.buffer(0.42) for d_name, poly in body_polys_by_layer[layer_id] if d_name != comp.designator]
+        # Hard shadow of OTHER components on the same side: never hide silkscreen under another part's body!
+        other_body_hard = [
+            poly.buffer(0.12)
+            for d_name, poly in body_polys_by_layer[layer_id]
+            if d_name != comp.designator
+        ]
+        other_body_soft = [
+            poly.buffer(0.42)
+            for d_name, poly in body_polys_by_layer[layer_id]
+            if d_name != comp.designator
+        ]
         own_body_silk = placed.body_polygon.buffer(0.32)
 
         for cx, cy, rot, mode in candidates:
@@ -486,16 +559,22 @@ def build_silkscreen_plan(
                 continue
             if _hits_placed_silk(tb, layer_id):
                 continue
+            # Hard-forbid placing silkscreen underneath another component's soldered body!
+            if any(tb.intersects(ob) for ob in other_body_hard):
+                continue
+
+            dist_edge = tb.distance(placed.body_polygon)
+            if hide_crowded_passives and is_small_passive and dist_edge > max_passive_drift:
+                continue
 
             # Soft cost (prefer close to own body, outside all silkscreen outlines, 0° strongly preferred over 90°)
-            dist_edge = tb.distance(placed.body_polygon)
             cost = dist_edge * 1.25
             if mode == "interior_large_ic":
                 cost += 8.5
             elif tb.intersects(own_body_silk):
                 cost += 6.0
-            if any(tb.intersects(ob) for ob in other_bodies):
-                cost += 18.0
+            if any(tb.intersects(ob) for ob in other_body_soft):
+                cost += 12.0
             if rot != allowed_rots[0]:
                 cost += 2.8
             if _intersects_any(tb, stitch_tree, stitch_disks):
@@ -510,36 +589,64 @@ def build_silkscreen_plan(
             ):
                 bminx, bminy, bmaxx, bmaxy = placed.body_polygon.bounds
                 if (bmaxy - bminy) >= (bmaxx - bminx):
-                    # Vertical pin column -> reserve inward X band (bminy..bmaxy) for pinout labels
                     if bminy - 0.5 <= cy <= bmaxy + 0.5:
                         cost += 4.0
                 else:
                     if bminx - 0.5 <= cx <= bmaxx + 0.5:
                         cost += 4.0
-            # Gentle inward bias so edge connector labels sit inside the board rather than hugging edge
             cost += 0.015 * math.hypot(cx - board_cx, cy - board_cy)
 
             scored_valid.append((cost, cx, cy, rot, mode, tb))
 
-        # Ultimate fallback: wider spiral search within full board_poly (still zero pad/hole/via/text collision!)
+        # High-density factory-clean policy: if a tiny SMD 0402/0603 passive has NO clean non-covered spot
+        # within `max_passive_designator_drift_mm` (e.g. C12..C23 under QFN-64), hide its silkscreen cleanly
+        # instead of drifting 10mm across the board!
+        if not scored_valid and hide_crowded_passives and is_small_passive:
+            hidden_crowded_count += 1
+            fx = min(max(placed.x_mm, board_poly.bounds[0] + 1.0), board_poly.bounds[2] - 1.0)
+            fy = min(max(placed.y_mm, board_poly.bounds[1] + 1.0), board_poly.bounds[3] - 1.0)
+            designator_specs.append(
+                SilkscreenDesignatorSpec(
+                    primitive_id=placed.primitive_id,
+                    designator=comp.designator,
+                    text=text,
+                    layer_id=layer_id,
+                    x_mm=round(fx, 3),
+                    y_mm=round(fy, 3),
+                    rotation_deg=allowed_rots[0],
+                    font_size_mm=font_mm,
+                    line_width_mm=line_w_mm,
+                    mirror=is_mirror,
+                    visible=False,
+                    placement_mode="hidden_crowded_passive",
+                )
+            )
+            continue
+
+        # Ultimate fallback for key components (or sparse boards): wider spiral search avoiding other bodies first!
         if not scored_valid:
             bminx, bminy, bmaxx, bmaxy = placed.body_polygon.bounds
             pcx, pcy = (bminx + bmaxx) * 0.5, (bminy + bmaxy) * 0.5
-            for r_mm in (1.5, 3.0, 4.8, 6.8, 9.0, 11.5, 14.0):
-                for deg in range(0, 360, 20):
-                    rad = math.radians(deg)
-                    tx = round(pcx + r_mm * math.cos(rad), 3)
-                    ty = round(pcy + r_mm * math.sin(rad), 3)
-                    for rot in allowed_rots:
-                        tb = silkscreen_box_polygon(tx, ty, text, font_mm, rot)
-                        if not board_poly.covers(tb):
-                            continue
-                        if _intersects_any(tb, static_trees[layer_id], static_obs[layer_id]):
-                            continue
-                        if _hits_placed_silk(tb, layer_id):
-                            continue
-                        cost = r_mm * 1.5 + (0.75 if rot != allowed_rots[0] else 0.0)
-                        scored_valid.append((cost, tx, ty, rot, "fallback", tb))
+            for enforce_body_clear in (True, False):
+                for r_mm in (1.5, 3.0, 4.8, 6.8, 9.0, 11.5, 14.0):
+                    for deg in range(0, 360, 20):
+                        rad = math.radians(deg)
+                        tx = round(pcx + r_mm * math.cos(rad), 3)
+                        ty = round(pcy + r_mm * math.sin(rad), 3)
+                        for rot in allowed_rots:
+                            tb = silkscreen_box_polygon(tx, ty, text, font_mm, rot)
+                            if not board_poly.covers(tb):
+                                continue
+                            if _intersects_any(tb, static_trees[layer_id], static_obs[layer_id]):
+                                continue
+                            if _hits_placed_silk(tb, layer_id):
+                                continue
+                            if enforce_body_clear and any(tb.intersects(ob) for ob in other_body_hard):
+                                continue
+                            cost = r_mm * 1.5 + (0.75 if rot != allowed_rots[0] else 0.0)
+                            scored_valid.append((cost, tx, ty, rot, "fallback", tb))
+                    if scored_valid:
+                        break
                 if scored_valid:
                     break
 
@@ -807,9 +914,97 @@ def build_silkscreen_plan(
                     )
                 )
 
+    # 4. Human-readable functional port labels (HOST / 5V IN / USB1..3 / C-P4 / USB-C)
+    port_specs: list[HeaderPinoutLabelSpec] = []
+    if cfg.add_port_function_labels:
+        port_font_mm = max(0.85, min(1.05, font_mm))
+        port_lw_mm = max(0.15, line_w_mm)
+        for comp, placed in target_items:
+            plbl = infer_port_function_label(comp)
+            if not plbl:
+                continue
+            layer_id = BOTTOM_SILKSCREEN_LAYER if placed.layer == "BOTTOM" else TOP_SILKSCREEN_LAYER
+            is_mirror = layer_id == BOTTOM_SILKSCREEN_LAYER
+            other_bodies_port = [
+                poly.buffer(0.15)
+                for d_name, poly in body_polys_by_layer[layer_id]
+                if d_name != comp.designator
+            ]
+            # Place functional label cleanly inward from the connector inside the board outline
+            cands_p = _collect_designator_candidates(placed, plbl, port_font_mm, allowed_rots)
+            valid_p: list[tuple[float, float, float, int, Polygon]] = []
+            for px_c, py_c, prot, pmode in cands_p:
+                if pmode != "exterior":
+                    continue
+                tb = silkscreen_box_polygon(px_c, py_c, plbl, port_font_mm, prot)
+                if not safe_board.covers(tb):
+                    continue
+                if _intersects_any(tb, static_trees[layer_id], static_obs[layer_id]):
+                    continue
+                if _hits_placed_silk(tb, layer_id):
+                    continue
+                if any(tb.intersects(ob) for ob in other_bodies_port):
+                    continue
+                dist_edge = tb.distance(placed.body_polygon)
+                if dist_edge > 4.5:
+                    continue
+                # Prefer inward toward board center and horizontal 0° orientation
+                cost = (
+                    dist_edge * 1.2
+                    + (2.5 if prot != allowed_rots[0] else 0.0)
+                    + 0.06 * math.hypot(px_c - board_cx, py_c - board_cy)
+                )
+                if _intersects_any(tb, stitch_tree, stitch_disks):
+                    cost += 2.0
+                valid_p.append((cost, px_c, py_c, prot, tb))
+
+            if valid_p:
+                valid_p.sort(key=lambda item: item[0])
+                _, bx_p, by_p, brot_p, btb_p = valid_p[0]
+                p_fbs = [(fx, fy, frot) for _, fx, fy, frot, _ in valid_p[1:6]]
+                placed_silk_boxes[layer_id].append(btb_p)
+                port_specs.append(
+                    HeaderPinoutLabelSpec(
+                        header_designator=comp.designator,
+                        pad_number="PORT",
+                        net_name=plbl,
+                        text=plbl,
+                        layer_id=layer_id,
+                        x_mm=bx_p,
+                        y_mm=by_p,
+                        rotation_deg=brot_p,
+                        font_size_mm=port_font_mm,
+                        line_width_mm=port_lw_mm,
+                        mirror=is_mirror,
+                        fallback_candidates=p_fbs,
+                    )
+                )
+
     return SilkscreenPlan(
         enabled=True,
         designators=designator_specs,
         pinout_labels=pinout_specs,
+        port_labels=port_specs,
+        hidden_crowded_count=hidden_crowded_count,
         fallback_count=fallback_count,
+    )
+
+
+def build_silkscreen_plan_from_live(
+    context: BoardContext,
+    profile: EngineeringProfile,
+    *,
+    persisted_components: list[dict[str, Any]] | None = None,
+    live_vias_mm: list[tuple[float, float, float]] | None = None,
+) -> SilkscreenPlan:
+    """Compute a zero-collision, zero-upside-down silkscreen plan directly from any existing board (plan-free)."""
+    from src.engine.topology_discovery import legalized_from_live_board
+
+    live_layout = legalized_from_live_board(context, persisted_components=persisted_components)
+    return build_silkscreen_plan(
+        context,
+        live_layout,
+        None,
+        profile,
+        live_vias_mm=live_vias_mm,
     )

@@ -26,6 +26,7 @@ class ElectricalProfile(BaseModel):
     power_pad_connection: Literal["thermal_relief", "direct_connect", "auto_by_current"] = "auto_by_current"
     direct_connect_current_threshold_a: float = Field(default=2.0, ge=0.2, le=30.0)
     thermal_spoke_width_mm: float = Field(default=0.30, gt=0.12, le=1.5)
+    stackup_impedance_preset: Literal["auto", "jlc_4l_7628", "jlc_4l_3313", "jlc_2l_16"] = "auto"
 
 
 class MechanicalProfile(BaseModel):
@@ -66,6 +67,9 @@ class SilkscreenProfile(BaseModel):
     designator_line_width_mm: float = Field(default=0.15, ge=0.1, le=0.5)
     allowed_rotations_deg: list[int] = Field(default_factory=lambda: [0, 90])
     add_header_pinout_labels: bool = True
+    add_port_function_labels: bool = True
+    hide_crowded_passive_designators: bool = True
+    max_passive_designator_drift_mm: float = Field(default=2.5, ge=0.8, le=8.0)
 
 
 class EngineeringProfile(BaseModel):

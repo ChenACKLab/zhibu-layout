@@ -171,7 +171,9 @@ def _matches_component(comp: ComponentInfo, lcsc_list: list[str], mpn_patterns: 
 
 
 def _is_key_ic_requiring_datasheet(comp: ComponentInfo) -> bool:
-    if comp.category_hint in {"MCU", "POWER_IC", "CRYSTAL"}:
+    # Standard passive crystals (Y*) are fully governed by deterministic L1 rule R-XTAL-001
+    # (<= 6 mm proximity + TOP no-pour + ref-layer no-wires + GND via fence); never spam L3 warnings for them.
+    if comp.category_hint in {"MCU", "POWER_IC"}:
         return True
     if comp.designator.upper().startswith("U") and len(comp.pins) >= 4:
         return True

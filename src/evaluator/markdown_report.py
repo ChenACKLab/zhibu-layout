@@ -18,13 +18,25 @@ def render_eval_markdown(report: EvalReport) -> str:
 
     status_badge = "✅ PASS（全部达标）" if ps.overall_pass else "⚠️ NEEDS_ITERATION（待纠偏）"
 
+    is_audit_only = tel.client == "audit"
+    mode_line = (
+        f"> **体检模式**：只读独立硬件体检（`zhibu-layout audit`）| 耗时 `{tel.engine_latency_sec}s`"
+        if is_audit_only
+        else f"> **模型遥测**：`{tel.provider}/{tel.model}` | Tokens: `{tel.total_tokens}` (`in={tel.prompt_tokens}, out={tel.completion_tokens}`) | LLM `{tel.llm_latency_sec}s` / Engine `{tel.engine_latency_sec}s` / Router `{tel.router_backend}`"
+    )
+    title_str = (
+        f"# 智布 Layout 硬件体检报告 — `{report.run_id}`"
+        if is_audit_only
+        else f"# 智布 Layout（ZonePilot）闭环评估报告 — `{report.run_id}`（第 {report.iteration} 轮）"
+    )
+
     lines = [
-        f"# 智布 Layout（ZonePilot）闭环评估报告 — `{report.run_id}`（第 {report.iteration} 轮）",
+        title_str,
         "",
         f"> **总评**：{status_badge}  ",
         f"> **独立重开取证**：`reopened_in_fresh_session={vs.reopened_in_fresh_session}` | Session `{vs.session_id}` | CLI `v{vs.cli_version}`  ",
         f"> **验证工程**：`{vs.eprj3_path}`  ",
-        f"> **模型遥测**：`{tel.provider}/{tel.model}` | Tokens: `{tel.total_tokens}` (`in={tel.prompt_tokens}, out={tel.completion_tokens}`) | LLM `{tel.llm_latency_sec}s` / Engine `{tel.engine_latency_sec}s` / Router `{tel.router_backend}`",
+        mode_line,
         "",
         "## 一、核心量化指标",
         "",
@@ -103,14 +115,36 @@ def render_eval_markdown(report: EvalReport) -> str:
             "| :--- | :--- | :--- | :---: |",
         ])
         if eng.silkscreen_checked_count > 0:
+            hidden_note = (
+                f"（高密度自动隐藏 `{eng.silkscreen_hidden_crowded_count}` 个拥挤小阻容位号防飘移）"
+                if eng.silkscreen_hidden_crowded_count > 0
+                else ""
+            )
             lines.append(
-                f"| 丝印碰撞数（共检 `{eng.silkscreen_checked_count}` 项） | **`{eng.silkscreen_collision_count}`** | `0`（不压焊盘/过孔/安装孔/丝印互叠） | {'✅' if eng.silkscreen_collision_count == 0 else '❌'} |"
+                f"| 丝印碰撞数（共检 `{eng.silkscreen_checked_count}` 项） | **`{eng.silkscreen_collision_count}`**{hidden_note} | `0`（不压焊盘/过孔/安装孔/器件本体/丝印互叠） | {'✅' if eng.silkscreen_collision_count == 0 else '❌'} |"
             )
             lines.append(
                 f"| 丝印倒置数（非规范朝向） | **`{eng.silkscreen_upside_down_count}`** | `0`（严格正向可读） | {'✅' if eng.silkscreen_upside_down_count == 0 else '❌'} |"
             )
         else:
             lines.append("| 丝印物理核验 | `N/A（未采集丝印图元）` | `0 碰撞 / 0 倒置` | — |")
+
+        if eng.impedance_stackup_preset:
+            imp_txt = "; ".join(eng.impedance_diff_summary) if eng.impedance_diff_summary else "无高速差分对（常规单端规则）"
+            lines.append(
+                f"| 叠层阻抗自动规则（`{_md_cell(eng.impedance_stackup_preset)}`） | `{_md_cell(imp_txt)}` | 匹配板厂叠层且不触发加价工艺 | ✅ |"
+            )
+
+        if eng.capacitor_order_checked_rails > 0:
+            cap_ord_ok = len(eng.capacitor_order_violations) == 0
+            cap_ord_val = (
+                f"`{eng.capacitor_order_checked_rails}/{eng.capacitor_order_checked_rails}` 轨合规"
+                if cap_ord_ok
+                else f"违规 `{len(eng.capacitor_order_violations)}` 处：{_md_cell('; '.join(eng.capacitor_order_violations[:3]))}"
+            )
+            lines.append(
+                f"| 退耦电容容值顺序（先大后小/小容贴脚） | {cap_ord_val} | 小高频瓷片电容（≤1uF）比大容更贴近芯片脚 | {'✅' if cap_ord_ok else '❌'} |"
+            )
 
         if eng.decoupling_gnd_via_avg_dist_mm is not None:
             max_str = (
@@ -123,6 +157,20 @@ def render_eval_markdown(report: EvalReport) -> str:
                 f"| 去耦电容 GND 焊盘→最近地过孔 | 平均 `{eng.decoupling_gnd_via_avg_dist_mm:.2f} mm` / 最大 `{max_str}` | 就近打地孔缩短回流 | {'✅' if dec_via_ok else '⚠️'} |"
             )
 
+        if eng.inner1_signal_line_count is not None:
+            i1_ok = eng.inner1_signal_line_count == 0
+            lines.append(
+                f"| 4L+ 主地参考平面（`INNER_1`） | 非地信号线 **`{eng.inner1_signal_line_count}`** 段"
+                + ("（⚠️ `INNER_2` 存在电源平面分割孤岛风险）" if eng.inner2_split_plane_risk else "")
+                + f" | `0` 段（完整连续参考平面） | {'✅' if i1_ok and not eng.inner2_split_plane_risk else '❌'} |"
+            )
+
+        if eng.diff_pairs_total > 0:
+            dp_ok = eng.diff_pairs_passed == eng.diff_pairs_total
+            lines.append(
+                f"| 差分对等长达标率 | **`{eng.diff_pairs_passed} / {eng.diff_pairs_total}`**（最差 `{m.diff_pair_max_skew_mm} mm`） | 全部满足协议上限 | {'✅' if dp_ok else '❌'} |"
+            )
+
         if eng.crystal_underneath_wire_crossings is not None:
             xtal_ok = eng.crystal_underneath_wire_crossings == 0
             dist_txt = f"{eng.crystal_mcu_distance_mm:.2f} mm" if eng.crystal_mcu_distance_mm is not None else "N/A"
@@ -131,9 +179,52 @@ def render_eval_markdown(report: EvalReport) -> str:
             )
         lines.append("")
 
+    if report.diff_pair_measurements:
+        lines.extend([
+            "## 五、逐对差分等长实测明细",
+            "",
+            "| 差分对 | 协议 | P 线长 (mm) | N 线长 (mm) | 实测差 (mm) | 上限 (mm) | 判定 | 建议调线位置 |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+        ])
+        for dm in report.diff_pair_measurements:
+            icon = "✅" if dm.passed else "❌"
+            p_s = f"{dm.pos_length_mm:.3f}" if dm.pos_length_mm is not None else "N/A"
+            n_s = f"{dm.neg_length_mm:.3f}" if dm.neg_length_mm is not None else "N/A"
+            sk_s = f"{dm.skew_mm:.3f}" if dm.skew_mm is not None else "N/A"
+            hint = "—"
+            if not dm.passed and dm.shorter_net:
+                if dm.suggested_tune_segment_mm:
+                    s0, s1 = dm.suggested_tune_segment_mm
+                    hint = f"`{dm.shorter_net}` @ {dm.suggested_tune_layer} `{s0}->{s1}`"
+                else:
+                    hint = f"补长 `{dm.shorter_net}`"
+            lines.append(
+                f"| `{_md_cell(dm.pair_name)}` | `{_md_cell(dm.protocol)}` | `{p_s}` | `{n_s}` | **`{sk_s}`** | `{dm.limit_mm:.3f}` | {icon} | {hint} |"
+            )
+        lines.append("")
+
+    if report.actionable_fixes:
+        lines.extend([
+            "## 六、手术刀级精准修复清单（`actionable_fixes`）",
+            "",
+            "| 编号 | 级别 | 类别 | 目标器件 / 网络 | 位置 / 线段 (mm) | 实测 vs 要求 | 建议动刀方案 |",
+            "| :---: | :---: | :---: | :--- | :--- | :--- | :--- |",
+        ])
+        for fx in report.actionable_fixes:
+            targets = ", ".join(fx.target_designators[:3] + fx.target_nets[:3]) or "—"
+            loc_str = "—"
+            if fx.segment_mm:
+                loc_str = f"{fx.layer or ''} `{fx.segment_mm[0]}->{fx.segment_mm[1]}`".strip()
+            elif fx.location_mm:
+                loc_str = f"{fx.layer or ''} `{fx.location_mm}`".strip()
+            lines.append(
+                f"| `{_md_cell(fx.fix_id)}` | `{_md_cell(fx.severity)}` | `{_md_cell(fx.category)}` | `{_md_cell(targets)}` | {loc_str} | {_md_cell(fx.measured)}（要求 {_md_cell(fx.limit)}） | {_md_cell(fx.suggested_action)} |"
+            )
+        lines.append("")
+
     if report.drc_violations:
         lines.extend([
-            "## 五、原生 DRC 报错明细",
+            "## 七、原生 DRC 报错明细",
             "",
             "| 规则 | 类型 | 位置 (mm) | 对象 1 | 对象 2 | 间距 / 要求 (mm) |",
             "| :--- | :--- | :--- | :--- | :--- | :--- |",
@@ -144,8 +235,8 @@ def render_eval_markdown(report: EvalReport) -> str:
             )
         lines.append("")
 
-    if report.feedback_for_next_iter:
-        lines.extend(["## 六、回传下一轮规划器的纠偏建议", ""])
+    if report.feedback_for_next_iter and not report.actionable_fixes:
+        lines.extend(["## 八、纠偏摘要", ""])
         for fb in report.feedback_for_next_iter:
             lines.append(f"- {fb}")
         lines.append("")

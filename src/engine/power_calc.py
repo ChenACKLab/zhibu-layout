@@ -144,6 +144,10 @@ def _infer_expected_current(
     has_usb = any(c.category_hint == "INTERFACE_CONN" and ("USB" in f"{c.name} {c.footprint}".upper() or "TYPE-C" in f"{c.name} {c.footprint}".upper()) for c in connected_comps)
     has_protection = any(c.category_hint == "PROTECTION" for c in connected_comps)
 
+    if "SY6280" in comp_text or "SY6288" in comp_text:
+        return (1.0, "ic_rating_usb_power_switch_1A")
+    if "LM66200" in comp_text:
+        return (2.0, "ic_rating_ideal_diode_2A")
     if "VBUS" in upper or ("5V" in upper and (has_usb or has_protection)):
         return (1.5 if has_protection else 1.0, "usb_vbus_entry_rule")
     if "1117" in comp_text and ("3V3" in upper or "VIN" in upper or "VOUT" in upper):
@@ -170,15 +174,24 @@ def _snap_mm_to_2mil(val_mm: float) -> float:
 
 def compute_power_net_plans(
     context: BoardContext,
-    plan: LayoutPlan,
+    plan: LayoutPlan | None,
     profile: EngineeringProfile,
 ) -> list[PowerNetPlan]:
     """Compute pad-bounded + IPC-verified power trace ladders & pour directives for all power nets."""
     comp_map = {c.designator: c for c in context.components}
-    dir_map = {d.net_name: d for d in plan.power_delivery_plan}
+    dir_map = {d.net_name: d for d in plan.power_delivery_plan} if plan is not None else {}
     clr = max(context.design_rules.min_clearance_mm, 0.152) + 0.0254  # match router's +1 mil clearance safety margin
     min_tr = max(context.design_rules.min_trace_width_mm, 0.152)
     is_multilayer = context.stackup.copper_layer_count >= 4
+    non_mounting_cnt = sum(1 for c in context.components if c.category_hint != "MOUNTING")
+    # Dense 4L boards borrow INNER_2 for low-speed routing: pouring +5V on INNER_2 fragments it into islands!
+    # Keep INNER_1 as solid GND + pour GND on all 4 layers, carrying +5V via wide IPC trunks or local copper pours.
+    is_dense_4l_shared_inner2 = context.stackup.copper_layer_count == 4 and (
+        len(context.design_rules.diff_pairs) >= 6 or non_mounting_cnt >= 40
+    )
+    allow_auto_inner_plane = (context.stackup.copper_layer_count >= 6) or (
+        is_multilayer and not is_dense_4l_shared_inner2
+    )
 
     results: list[PowerNetPlan] = []
     for net in context.nets:
@@ -246,7 +259,12 @@ def compute_power_net_plans(
             else (anchor_candidates if len(anchor_candidates) >= 2 else list(seen_comps.keys()))
         )
 
-        if pref == "INNER_PLANE" or (pref == "AUTO" and is_multilayer and len(seen_comps) >= 4 and net.name.upper() in {"3V3", "5V", "VCC", "VDD"}):
+        if pref == "INNER_PLANE" or (
+            pref == "AUTO"
+            and allow_auto_inner_plane
+            and len(seen_comps) >= 4
+            and net.name.upper().lstrip("+") in {"3V3", "5V", "VCC", "VDD"}
+        ):
             delivery_mode: Literal["LOCAL_COPPER_POUR", "TRUNK_WITH_NECKDOWN", "INNER_PLANE"] = "INNER_PLANE"
         elif pref == "LOCAL_COPPER_POUR" or (
             pref == "AUTO"

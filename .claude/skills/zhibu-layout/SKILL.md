@@ -1,90 +1,95 @@
 ---
 name: zhibu-layout
-description: Use when laying out, routing, fixing DRC or unrouted ratline errors, or iterating on a JLCEDA Pro or EasyEDA Pro (.eprj3) PCB project with an AI agent, or when tempted to write raw component millimeter coordinates or custom EDA placement scripts.
+description: Use when laying out, routing, tuning differential pairs, cleaning silkscreen, auditing DFM/electrical rules, or fixing DRC/ratline errors on a JLCEDA Pro or EasyEDA Pro (.eprj3, .epro2, or Cloud ONLINE) PCB project alongside official easyeda-cli.
 ---
 
-# zhibu-layout (ZonePilot) — Universal PCB Layout Workflow
+# zhibu-layout (智布 Layout) — Lightweight Hardware Exoskeleton for EasyEDA / JLCEDA Pro
 
-## Overview
+## Positioning & Core Philosophy
 
-**Core principle:** Decouple high-level hardware engineering judgment from deterministic geometry and EDA execution. You decide topology, zones, edge orientation, decoupling pairings, power intent, and crystal protection; the deterministic `zhibu-layout` engine computes every exact coordinate, IPC-2152 trace width, locked high-speed route, copper pour, and independent fresh-session DRC verification.
+**Official `easyeda-cli` (`lceda-pro` / `easyeda-pro`) is your primary hand; `zhibu-layout` is your deterministic hardware exoskeleton.**
 
-Use `zhibu-layout <subcommand>` from any workspace (or `python run_agent.py <subcommand>` inside the `zhibu-layout` repository). On Windows PowerShell 5.1, separate commands with `;` rather than `&&`.
+Do NOT treat PCB design as a monolithic black-box rerun loop. Instead, combine:
+1. **`zhibu-layout` 4 atomic commands** for everything LLMs and native DRC cannot guess reliably or compute accurately (`rules`, `place`, `silkscreen`, `audit`);
+2. **Official `easyeda-cli`** for direct, in-place incremental canvas editing (moving 1–2 blocking components, routing/re-routing stubborn corridors, adding meandering/length-tuning segments, widening a power trunk, dropping local GND vias, and rebuilding pours) on the **SAME working project**.
+
+Use `zhibu-layout <subcommand>` from any workspace (or `.\.venv\Scripts\python.exe run_agent.py <subcommand>` inside this repository). On Windows PowerShell 5.1, chain commands with `;` rather than `&&`.
 
 ## Non-Negotiable Rules
 
-1. **Zero coordinates in plans or custom scripts:** Never write `x_mm`/`y_mm` into `layout_plan.json` and never bypass `zhibu-layout` with ad-hoc `lceda-pro invoke` placement scripts. Translate user coordinate hints (e.g. "U1 at center, Y1 above it, J1 on left") into topological `zones`, `edge_locks`, `proximity_groups`, `ordered_chains`, and `crystal_protections`.
-2. **Respect engineer process preferences:** Copper weight, ΔT, thermal relief vs. direct connect, regular signal-vs-power routing order, and crystal/via rules live in `engineering_profile.yaml`. Omit `power_routing_order` in `layout_plan.json` unless deliberately overriding on a congestion retry (iter ≥ 2).
-3. **Zero fabricated datasheet citations:** Report every `L3_FALLBACK` notice from `prepare_summary.md` explicitly to the engineer and mark it `DEFERRED_TO_HUMAN`. Never invent datasheet page numbers or unverified component rules.
-4. **Always run `validate-plan` before `build`:** Offline guardrail validation takes `< 0.2s` and catches forbidden coordinates, hallucinated designators/nets, and missed P0/P1 constraints before spending EDA time.
-5. **Fresh-session verification is mandatory:** Never treat in-session DRC as PASS. Only `zhibu-layout build` (`reopened_in_fresh_session: true`, `drc_state: "passed"`, `drc_error_count: 0`, `unrouted_ratlines: 0`) proves the saved `.eprj3` passes.
-6. **Never touch `origin: "user"` GUI windows:** Let `zhibu-layout` manage isolated headless sessions and cleanup automatically.
+1. **Zero junk cloud clones:** Never clone a new cloud project just to fix local routing or DRC issues. Create at most **one** named working copy at kickoff (`--clone-name <name>`), then perform ALL incremental edits (`easyeda-cli`, `silkscreen --in-place`, `audit`) on that single working project! `rules` and `audit` are strictly read-only.
+2. **Zero fabricated datasheet citations:** Immediately surface every **`L3_FALLBACK`** notice from `engineering_rules.md` to the user and mark it for human verification. Never invent datasheet page numbers or unverified IC pin rules.
+3. **Fresh-session `audit` + `preview.png` is the only objective gate:** Never rely solely on in-session DRC. Only `zhibu-layout audit` (`reopened_in_fresh_session: true`, `drc_error_count == 0`, `unrouted_ratlines == 0`, surgical `actionable_fixes == []`) plus visual inspection of `preview.png` certifies a board ready for manufacturing.
+4. **Never touch `origin: "user"` desktop windows** and **never open local `.eprj3` paths via CLI while JLCEDA Pro is in `ONLINE` mode** (it silently downgrades the bridge to `HALF_OFFLINE` until restart; use `cloud:<uuid>`, `active`, or `.epro2` instead).
+5. **Respect engineer process preferences:** Read [references/engineering-profile-guide.md](references/engineering-profile-guide.md) and check `zhibu-layout profile --show` (copper oz, ΔT, pad connection, silkscreen rules) before setting widths/clearances.
 
-## The Six-Step Workflow
+## The Five-Step Exoskeleton Workflow
 
-### Step 0 — Environment Self-Check
+### Step 0 — Environment & Profile Check
 ```bash
 zhibu-layout doctor
-```
-Confirm exit code `0` (`ready: true`). Cold-start (`bridge_connected: false`) and `OFFLINE` mode return `0` with warnings and are safe to proceed. On exit `1`, stop and report the exact `errors` to the engineer.
-
-### Step 1 — Confirm Engineering Profile
-```bash
 zhibu-layout profile --show
 ```
-Read [references/engineering-profile-guide.md](references/engineering-profile-guide.md) and confirm the 5 key process settings (copper oz, ΔT, power pad connection, signal/power order, crystal & via rules) with the engineer. To customize in an external project folder, run `zhibu-layout profile --init ./engineering_profile.yaml` and pass `--profile ./engineering_profile.yaml` to `prepare` and `build`.
-- **Exception (explicit opt-out):** If the engineer explicitly asks to use defaults without Q&A, do not stall — run `zhibu-layout profile --show`, apply defaults, and echo the exact active parameters in your summary.
+Confirm exit code `0` (`ready: true`). Use `zhibu-layout cloud list` or `zhibu-layout cloud active` in `ONLINE` mode to get the exact `cloud:<uuid>` target.
 
-### Step 2 — Discover Project & Parse + Traceable Knowledge Funnel
-In **JLCEDA Cloud (`ONLINE`) mode** (recommended — keeps projects directly in JLCEDA Cloud for instant review & 1-click JLCPCB ordering), never pass a local `.eprj3` path (which downgrades JLCEDA Pro v4.1.x from `ONLINE` to `HALF_OFFLINE` until restart). Instead use `cloud:<uuid>`, `active`, or a `.epro2` archive:
+### Step 1 — Generate Zero-Hallucination Engineering Parameter Book (`rules`)
 ```bash
-# Discover cloud projects or inspect the active project open in JLCEDA Pro (read-only)
-zhibu-layout cloud list
-zhibu-layout cloud active
-
-# Parse cloud:<uuid>, active, .epro2 (ONLINE mode) or .eprj3 (HALF_OFFLINE/OFFLINE mode)
-zhibu-layout prepare --project "<cloud:<uuid>|active|board.epro2|board.eprj3>" [--profile "<profile.yaml>"] --out-dir "<run_dir>"
+zhibu-layout rules --project "<cloud:<uuid>|active|board.epro2|board.eprj3>" [--profile "<profile.yaml>"] --out-dir "<run_dir>"
+# Re-run offline in < 0.5s after tweaking profile using cached context:
+zhibu-layout rules --context "<run_dir>/board_context.json" --profile "<profile.yaml>" --out-dir "<run_dir>"
 ```
-Read `<run_dir>/prepare_summary.md` first (do not dump full `board_context.json` into context unless inspecting specific pin numbers). Immediately surface all **`L3_FALLBACK`** items to the engineer.
+Read `<run_dir>/engineering_rules.md` first. It gives you exact, stackup-matched numbers so you never guess:
+- **Stackup impedance geometry** (`90Ω` USB3/USB2, `100Ω` HDMI/PCIe/ETH, `120Ω` CAN/RS485 width/gap/guard & max skew)
+- **Per-rail IPC-2152 min width & pad-escape neck cap** (plus 4L dense-board guidance: 4-layer GND pour + wide power trunks instead of fragile split `+5V` inner planes on `INNER_2`)
+- **Decoupling capacitor order** (`<= 1uF` HF ceramic closest to IC pin, `>= 4.7uF` bulk outside), **diff-pair series AC coupling cap pairs**, **crystal isolation list**, **USB/Type-C mechanical overhang rules**, and **`L3_FALLBACK` notices**.
 
-### Step 3 — Author Zero-Coordinate Plan & Validate
-Consult [references/plan-schema-guide.md](references/plan-schema-guide.md), write `<run_dir>/layout_plan_iter1.json` covering every non-mounting component and every P0/P1 constraint ID, then run:
+### Step 2 — Initial 0-Collision Placement Only (`place`) — Skip if Board Already Has Good Placement
+Only run `place` once at kickoff on unplaced or messy boards (never inside a routing-fix loop!). Optionally provide a zero-coordinate plan (see [references/plan-schema-guide.md](references/plan-schema-guide.md)) or omit `--plan` for automatic baseline placement:
 ```bash
-zhibu-layout validate-plan --context "<run_dir>/board_context.json" --constraints "<run_dir>/layout_constraints.json" --plan "<run_dir>/layout_plan_iter1.json"
+zhibu-layout place --project "<cloud:<uuid>>" --clone-name "<working-board-name>" [--plan "<plan.json>"] [--context "<run_dir>/board_context.json"] --out-dir "<run_dir>"
 ```
-Fix every reported `[Schema]` or `[Semantic]` error until exit code is `0`.
+`place` writes ONLY collision-free, overhang-aware component poses (using true `.elib` Layer-48 footprints) and saves without touching routes or locking parts. If a board already has routed tracks, `place` refuses to overwrite them unless `--clear-routing` is explicitly passed.
 
-### Step 4 — Deterministic Build & Fresh-Session Verification
+### Step 3 — Incremental Pure JLCEDA-Native Routing, Tuning & Local Component Tweaks via Official `easyeda-cli`
+Work directly in-place on the **same working project** using official `lceda-pro` / `easyeda-pro` CLI (`easyeda-cli` skill). Pass `--visible` on `place` / `silkscreen` / `audit` (or open a visible CLI window) whenever the user wants to watch live canvas updates.
+
+**Pure JLCEDA-Native 3-Stage Routing Order (FreeRouting is RETIRED — zero Java / `.dsn/.ses` round-trips!):**
+1. **High-Speed & Sensitive Skeleton First:** Route high-speed differential pairs (`USB 3.0/2.0`, `HDMI`, `PCIe`) **tightly coupled twin-rail** directly inside JLCEDA (via native `startAutoRouting` `pairClasses` or direct `pcb_PrimitiveLine` twin-rail routing) and length-match immediately while corridors are open; add crystal isolation + GND fence, main IC thermal pad GND via grid (`3×3` on large QFN EPADs), and DFN TVS center GND vias (`16/8 mil` / `0.40/0.20 mm`). Never send high-speed differential pairs to an external uncoupled router like FreeRouting.
+2. **IPC-2152 Power Arteries:** Route wide power trunks and 1oz local copper pours (prefer 0-SMD `BOTTOM` layer with stitching vias on single-sided dense 4L boards so `TOP` GND remains unbroken for SMD pads) strictly following `engineering_rules.md`.
+3. **Remaining Low-Speed Nets & Closure:** Run JLCEDA Pro's built-in `startAutoRouting` (`keepExisting: true`, `layers: [1, 2, 16]` — NEVER layer 15 `INNER_1`!) for remaining slow control/passive nets, move 1–2 blocking parts in-place if a corridor is congested, pour 4-layer `GND`, and close any stubborn ratlines directly in-place.
+
+**Critical JLCEDA Pro v4.1.x API Pitfalls (Verified in Production):**
+- **`pcb_PrimitiveLine.delete(ids)` silent-abort trap:** If the `ids` array contains even **one** stale/auto-merged/teardrop-split ID, JLCEDA silently deletes **0 lines** without throwing an error. Always intersect `ids` against live `pcb_PrimitiveLine.getAll()` IDs first, and fall back to individual deletes if needed.
+- **4-layer dense boards (`TOP / INNER_1 / INNER_2 / BOTTOM`):** Keep `INNER_1` (Layer 15) 100% solid `GND` (**0 non-GND signal lines**). When `INNER_2` (Layer 16) borrows routing channels, pour `GND` on all 4 layers and route `+5V`/high-current rails as wide IPC-compliant trunks or local copper pours — never pour a full `+5V` inner plane on a signal-sliced `INNER_2` (causes disconnected copper islands).
+- **Auto-teardrop copper rebuild:** On boards with teardrops enabled, wait ~300ms after finishing all track/via edits and run `await eda.pcb_PrimitivePour.rebuildAllCopperRegions()` before `save()`, otherwise fresh-session DRC emits false `Copper Region(Filled) vs TearDrop` spacing errors.
+- **Multi-board cloud projects:** Never blindly pick `pcbs[0]` (root `PCB1` may omit `parentBoardName` while blank sibling boards exist); pick the PCB document containing actual components.
+
+### Step 4 — One-Shot Zero-Collision Silkscreen Cleanup (`silkscreen`)
+Run on ANY routed PCB (whether drawn by AI or human) without disturbing a single trace, via, copper pour, or component coordinate:
 ```bash
-zhibu-layout build --project "<cloud:<uuid>|active|board.epro2|board.eprj3>" --context "<run_dir>/board_context.json" --constraints "<run_dir>/layout_constraints.json" --plan "<run_dir>/layout_plan_iter1.json" --iteration 1 [--profile "<profile.yaml>"] --client "<codex|claude-code|antigravity|cursor|workbuddy|cline>" --model "<your-model>" --out-dir "<run_dir>/iter_1" [--visible --keep-open --eda-project-name "<review-name>"]
+zhibu-layout silkscreen --project "<working-cloud-ref>" --in-place --out-dir "<run_dir>"
 ```
-In `ONLINE` mode, `build` automatically clones `cloud:<uuid>` (or imports `.epro2`) into a brand-new named JLCEDA Cloud project (pass `--in-place` only when explicitly editing the same cloud project), saves straight to JLCEDA Cloud, runs independent fresh-session cloud DRC verification, generates `eval_report.md` / `eval_report.html` / `preview.png`, and reopens the verified board visibly when `--visible --keep-open` is passed.
+Deterministically achieves **0 collisions** (live pads, vias, mounting holes, sibling silkscreen, component bodies), **0 upside-down text** (`0°`/`90°`), gently nudges colliding pre-existing user strings, and cleanly hides crowded tiny 0402/0603 passive designators on dense boards.
 
-### Step 5 — Multimodal Visual Review & Self-Correction Loop (Max 3 Iterations)
-1. Read `<run_dir>/iter_1/eval_report.json` (and `eval_report.md`).
-2. **Inspect `<run_dir>/iter_1/preview.png`** whenever your client supports image viewing: check connector orientation, crystal isolation, decoupling proximity, and congested corridors that DRC alone cannot catch.
-3. If `overall_pass` is `false` OR `preview.png` reveals clear engineering defects: revise `<run_dir>/layout_plan_iter2.json` (`iteration: 2`) using `feedback_for_next_iter`, `drc_violations`, `unrouted_nets`, and visual findings → `validate-plan` → `build` (up to 3 iterations).
-4. Declare PASS only when `reopened_in_fresh_session == true`, `drc_error_count == 0`, `unrouted_ratlines == 0`, `overall_pass == true`, and visual review is clean. Report output `.eprj3` path, key metrics, active profile, and any `L3_FALLBACK` items needing human check.
+### Step 5 — Independent Read-Only Surgical Audit (`audit`) & Targeted Fix Loop
+```bash
+zhibu-layout audit --project "<working-cloud-ref>" --out-dir "<run_dir>/audit_1"
+```
+1. Inspect `<run_dir>/audit_1/audit_report.md` (and `actionable_fixes` in `audit_report.json`) + visually inspect **`preview.png`**.
+2. Every item in `actionable_fixes` pinpoints **exact designators, nets, layers, `(x, y)` coordinates or `(x1,y1)->(x2,y2)` segments**, measured vs. limit values, and the exact remediation tool (`easyeda-cli` or `zhibu-layout silkscreen`).
+3. Fix ONLY those exact items in-place on the same working project → re-run `zhibu-layout audit` (~15s) until `drc_error_count == 0`, `unrouted_ratlines == 0`, all P0/P1 electrical checks pass, and `preview.png` is clean.
+
+> **Simple 2-Layer Quick-Build Compatibility:** For simple 2-layer boards where a 1-click end-to-end prototype is desired, legacy `prepare` → `validate-plan` → `build` remains available; for dense or 4-layer+ high-speed boards, always use the 4-command exoskeleton + `easyeda-cli` workflow above.
 
 ## Quick Reference
 
-| Command | Purpose | Exit Codes |
-| :--- | :--- | :--- |
-| `zhibu-layout doctor [--json]` | Verify Python, assets, `lceda-pro`/`easyeda-pro` ≥ 4.1.70, and `ONLINE` cloud readiness | `0` ready, `1` blocked |
-| `zhibu-layout cloud list \| active \| import` | List JLCEDA Cloud `cloud:<uuid>` projects, read-only inspect the user's open window, or import `.epro2` into JLCEDA Cloud | `0` ok, `1` no active |
-| `zhibu-layout profile [--show] [--init <path>]` | View default profile or create editable copy | `0` ok |
-| `zhibu-layout prepare --project <p> --out-dir <d>` | Parse `cloud:<uuid>` / `active` / `.epro2` / `.eprj3` (including true asymmetric Layer-48 footprint courtyards) + L1/L2/L3 constraints | `0` ok |
-| `zhibu-layout validate-plan --context <c> --constraints <k> --plan <p>` | `< 0.2s` zero-coordinate schema & semantic guardrails | `0` pass, `2` invalid |
-| `zhibu-layout build --project <p> ... --out-dir <d> [--visible --keep-open --eda-project-name <name> --save-target auto\|cloud\|local]` | Multi-start legalize + writeback + route + pour + independent fresh-session DRC + `eval_report.html`; builds natively in JLCEDA Cloud when `ONLINE` or saves a named local project in `APP_PROJECT_DIR` when `HALF_OFFLINE`/`OFFLINE` | `0` ran, `2` bad plan, `3` failed (`--fail-on-eval-fail`) |
-| `zhibu-layout export --project <p> --out-dir <d>` | Optional DRC=0-gated local Gerber/BOM/CPL/3D STEP/iBOM/PDF bundle export (in Cloud mode, JLCEDA Pro also supports direct 1-click ordering) | `0` ok, `3` DRC blocked |
-
-## Rationalization Table & Red Flags — STOP
-
-| Rationalization / Temptation | Reality |
-| :--- | :--- |
-| "The user gave me `(25, 18)` mm so I'll put `x_mm`/`y_mm` in the plan or call `lceda-pro` directly." | `LayoutPlan` rejects coordinates (`extra="forbid"`), and raw scripts bypass collision, screw-head keepout, decoupling snap, IPC power calc, and crystal protection. Translate intent into zones, `edge_locks`, and `proximity_groups`. |
-| "Deadline is tight — skip `validate-plan` to save time." | `validate-plan` takes `< 0.2s` and prevents wasting a 40–60s EDA run. Never skip it. |
-| "Just check DRC in the same open session and skip fresh reopen." | Same-session DRC can read stale memory/pour caches and misses persistence bugs. Only fresh-session `build` verification counts. |
-| "Skip looking at `preview.png`, DRC is already 0." | `preview.png` is already rendered at zero extra EDA cost. DRC=0 still misses flipped connectors, cramped corridors, and awkward topology. |
-| "Write a plausible datasheet page citation so the report looks complete." | Violates zero-hallucination rule. Unindexed ICs MUST stay `L3_FALLBACK` (`DEFERRED_TO_HUMAN`). |
-| "Route power first on a 2-layer board." | Thick power trunks wall off 2-layer signal escape. Stage 1 locks high-speed diff/clock first; Stage 2 follows `engineering_profile.yaml` (`after_signals` default). |
+| Command | Mode | Purpose | Typical Time |
+| :--- | :---: | :--- | :---: |
+| `zhibu-layout doctor [--json]` | Read-only | Verify Python, assets, and `lceda-pro`/`easyeda-pro` ≥ 4.1.70 readiness | `< 1s` |
+| `zhibu-layout cloud list \| active \| import` | Read-only / Import | Discover `cloud:<uuid>` projects or inspect active user window | `2–5s` |
+| `zhibu-layout profile [--show] [--init <path>]` | Read-only / Local | Inspect or initialize editable `engineering_profile.yaml` | `< 0.5s` |
+| `zhibu-layout rules (--project <p> \| --context <c>) --out-dir <d>` | **Read-only** | Zero-hallucination stackup impedance, IPC-2152 power, cap order, overhang & `L3_FALLBACK` book | `< 0.5s` cached / `~10s` cold |
+| `zhibu-layout place --project <p> (--in-place \| --clone-name <n>)` | Write (guarded) | Initial 0-collision placement only (no routing/pours/locks) | `~10s` |
+| `zhibu-layout silkscreen --project <p> (--in-place \| --clone-name <n>)` | Write (guarded) | 0-collision / 0-upside-down silkscreen cleanup on any routed board | `~10s` |
+| `zhibu-layout audit --project <p> --out-dir <d>` | **Read-only** | Single-session fresh DRC + 9-dimension surgical `actionable_fixes` + `preview.png` | `~12–18s` |
+| `zhibu-layout export --project <p> --out-dir <d>` | Read-only export | DRC=0-gated JLCPCB Gerber/BOM/CPL/STEP/iBOM/PDF package | `~15s` |

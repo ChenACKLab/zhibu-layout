@@ -5,14 +5,15 @@ rules:
   - rule_id: "R-DEC-001"
     category: "DECOUPLING"
     priority: "P0"
-    title: "电源去耦电容紧贴目标芯片电源引脚"
-    description: "所有连接电源轨与地之间的去耦电容（0.1uF/100nF 等）须优先布置在目标芯片电源引脚最近可行位，缩短高频回流环路；双面模式下允许背贴在芯片正下方。"
+    title: "电源去耦电容紧贴目标芯片电源引脚并严格遵循先大后小顺序"
+    description: "所有连接电源轨与地之间的去耦电容须优先布置在目标芯片电源引脚最近可行位，并严格按容值从小到大排列：最小高频瓷片电容（如 100nF/0.1uF）最紧贴芯片电源脚（≤ 3.5 mm），大容量储能电容（10uF/22uF/100uF）位于电源来路外侧；双面模式下允许背贴在芯片正下方。"
     applies_to_categories: ["DECOUPLING_CAP"]
     params:
       max_distance_mm: 3.5
+      enforce_small_before_large_order: true
       prefer_same_side: true
       allow_backside_under_ic_when_double_side: true
-    excerpt: "去耦电容应尽量靠近芯片电源与地引脚，回路电感最小化，目标焊盘中心距不超过 3.5 mm。"
+    excerpt: "去耦电容按“电源来路 -> 大电容 -> 小瓷片电容 -> IC 引脚”排布，小电容最靠近芯片电源脚（≤ 3.5 mm）。"
 
   - rule_id: "R-XTAL-001"
     category: "CRYSTAL_CLOCK"
@@ -29,14 +30,26 @@ rules:
   - rule_id: "R-EDGE-001"
     category: "EDGE_CONNECTOR"
     priority: "P0"
-    title: "对外接口与接插件锁定板边且插口朝外"
-    description: "USB Type-C、排针、电源座、拨动/轻触按键等外部交互器件须贴靠板边布置并锁定朝向向外（OUTWARD），严禁被板内其他器件阻挡插拔方向。"
+    title: "对外接口锁定板边、合理出边且插口朝外"
+    description: "USB-A、Type-C、HDMI、RJ45、SD 等边沿插口须贴靠板边朝外布置，按封装机械结构合理探出板边（外壳出边且 100% 铜焊盘安全留在板内），相邻接口留足插拔净空；普通排针与按键贴边全留板内。"
     applies_to_categories: ["INTERFACE_CONN"]
     params:
       required_facing: "OUTWARD"
       flush_to_edge: true
+      allow_mechanical_overhang: true
       max_edge_inset_mm: 4.5
-    excerpt: "板边接插件应贴边布置且接口朝向板外，避免插头干涉与线缆拉扯。"
+    excerpt: "板边接插件插口朝外、边沿插座合理探出板边，保证外壳装配与多口插拔不干涉。"
+
+  - rule_id: "R-PROT-001"
+    category: "EMI_ISOLATION"
+    priority: "P0"
+    title: "ESD / TVS 与熔断保护紧贴接口入口并位于主芯片之前"
+    description: "端口 ESD 二极管、TVS 管与自恢复保险丝必须紧靠对应边沿接口摆放，严格遵循“接口 -> ESD/TVS -> 熔断/滤波 -> 主芯片”物理流向，严禁把保护器件甩在远离接口处导致失效与长 stub。"
+    applies_to_categories: ["PROTECTION"]
+    params:
+      max_distance_to_connector_mm: 11.0
+      enforce_before_ic: true
+    excerpt: "保护器件紧贴外部接口入口，先防护再进芯片，缩短瞬态泄放路径。"
 
   - rule_id: "R-HOLE-001"
     category: "MOUNTING_KEEPOUT"
@@ -62,14 +75,15 @@ rules:
   - rule_id: "R-DIFF-001"
     category: "DIFF_PAIR"
     priority: "P0"
-    title: "高速差分对等长并行且最小化换层"
-    description: "USB D+/D- 等差分对信号应保持对称并行布线，尽量在同一参考层内直达目标芯片，避免不必要过孔并控制对内等长差。"
+    title: "高速差分对按叠层阻抗控宽控距、等长并行并严禁跨分割"
+    description: "USB 3.0/2.0（90Ω）、HDMI/PCIe/网口（100Ω）、CAN/RS485（120Ω）差分对必须由叠层阻抗规则自动设定线宽线距，保持紧密并行、最小化换层与对内等长，并走在完整不割裂的 GND 参考平面相邻层上。"
     applies_to_board_feature: "diff_pairs"
     params:
+      auto_impedance_control: true
       max_skew_mm: 2.0
       max_vias_per_pair: 2
       keep_straight_path: true
-    excerpt: "USB 2.0 差分对尽量同层短距直连，对内长度偏差控制在 2.0 mm 以内。"
+    excerpt: "高速差分对自动匹配板厂叠层阻抗（90Ω/100Ω/120Ω），走完整地平面上方并严格等长。"
 
   - rule_id: "R-SIDE-001"
     category: "ASSEMBLY_SIDE_POLICY"

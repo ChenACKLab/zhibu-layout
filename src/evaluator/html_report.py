@@ -146,9 +146,72 @@ def render_eval_html(
             f"</tr></thead><tbody>{''.join(v_rows)}</tbody></table></div></section>"
         )
 
+    # Surgical actionable fixes block
+    fixes_block = ""
+    if report.actionable_fixes:
+        fx_rows = []
+        for fx in report.actionable_fixes:
+            sev_cls = "fail" if fx.severity == "P0_BLOCKER" else ("src" if fx.severity == "P1_ELECTRICAL" else "ok")
+            targets = ", ".join(fx.target_designators[:3] + fx.target_nets[:3]) or "—"
+            loc = (
+                f"{fx.layer or ''} {fx.segment_mm[0]}→{fx.segment_mm[1]}"
+                if fx.segment_mm
+                else (f"{fx.layer or ''} {fx.location_mm}" if fx.location_mm else "—")
+            )
+            fx_rows.append(
+                "<tr>"
+                f"<td><code>{_esc(fx.fix_id)}</code></td>"
+                f"<td><span class=\"pill {sev_cls}\">{_esc(fx.severity)}</span></td>"
+                f"<td><code>{_esc(fx.category)}</code></td>"
+                f"<td><code>{_esc(targets)}</code></td>"
+                f"<td><code>{_esc(loc.strip())}</code></td>"
+                f"<td>{_esc(fx.measured)}</td>"
+                f"<td>{_esc(fx.suggested_action)}</td>"
+                "</tr>"
+            )
+        fixes_block = (
+            '<section class="card"><h2>手术刀级精准修复清单 (actionable_fixes)</h2>'
+            '<div class="table-wrap"><table><thead><tr>'
+            "<th>编号</th><th>级别</th><th>类别</th><th>目标器件 / 网络</th><th>坐标 / 线段 (mm)</th><th>实测问题</th><th>精准修复动作</th>"
+            f"</tr></thead><tbody>{''.join(fx_rows)}</tbody></table></div></section>"
+        )
+
+    # Per-pair differential measurements block
+    diff_block = ""
+    if report.diff_pair_measurements:
+        dp_rows = []
+        for dm in report.diff_pair_measurements:
+            st = '<span class="pill ok">PASS</span>' if dm.passed else '<span class="pill fail">FAIL</span>'
+            p_s = f"{dm.pos_length_mm:.3f}" if dm.pos_length_mm is not None else "N/A"
+            n_s = f"{dm.neg_length_mm:.3f}" if dm.neg_length_mm is not None else "N/A"
+            sk_s = f"{dm.skew_mm:.3f}" if dm.skew_mm is not None else "N/A"
+            hint = (
+                f"{dm.shorter_net} @ {dm.suggested_tune_layer} {dm.suggested_tune_segment_mm[0]}→{dm.suggested_tune_segment_mm[1]}"
+                if (not dm.passed and dm.shorter_net and dm.suggested_tune_segment_mm)
+                else "—"
+            )
+            dp_rows.append(
+                "<tr>"
+                f"<td><code>{_esc(dm.pair_name)}</code></td>"
+                f"<td><code>{_esc(dm.protocol)}</code></td>"
+                f"<td>{p_s} mm</td>"
+                f"<td>{n_s} mm</td>"
+                f"<td><strong>{sk_s} mm</strong></td>"
+                f"<td>≤ {dm.limit_mm:.3f} mm</td>"
+                f"<td>{st}</td>"
+                f"<td><code>{_esc(hint)}</code></td>"
+                "</tr>"
+            )
+        diff_block = (
+            '<section class="card"><h2>逐对差分等长实测明细</h2>'
+            '<div class="table-wrap"><table><thead><tr>'
+            "<th>差分对</th><th>协议</th><th>P 线长</th><th>N 线长</th><th>实测差</th><th>上限</th><th>判定</th><th>建议调线段</th>"
+            f"</tr></thead><tbody>{''.join(dp_rows)}</tbody></table></div></section>"
+        )
+
     # Feedback block
     fb_html = ""
-    if report.feedback_for_next_iter:
+    if report.feedback_for_next_iter and not report.actionable_fixes:
         items = "".join(f"<li>{_esc(x)}</li>" for x in report.feedback_for_next_iter)
         fb_html = f'<section class="card"><h2>下一轮迭代纠偏建议</h2><ul class="fb-list">{items}</ul></section>'
 
@@ -325,6 +388,8 @@ def render_eval_html(
       </div>
     </section>
 
+    {fixes_block}
+    {diff_block}
     {drc_block}
     {fb_html}
   </div>

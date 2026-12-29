@@ -34,6 +34,12 @@ from src.bridge.lceda_cli import (
     sanitize_cloud_project_slug,
 )
 from src.engine import LayoutEngineExecutor
+from src.engine.exoskeleton import (
+    run_place_only,
+    run_rules_spec,
+    run_silkscreen_only,
+    run_standalone_audit,
+)
 from src.evaluator import FreshSessionEvaluator, render_eval_html, render_eval_markdown
 from src.knowledge import KnowledgeRetriever
 from src.paths import (
@@ -50,7 +56,21 @@ from src.schemas.eval_report import ProviderName, RunTelemetry
 from src.schemas.layout_constraints import LayoutConstraints
 from src.schemas.layout_plan import LayoutPlan
 
-ATOMIC_SUBCOMMANDS = frozenset({"doctor", "profile", "prepare", "validate-plan", "build", "cloud", "export"})
+ATOMIC_SUBCOMMANDS = frozenset(
+    {
+        "doctor",
+        "profile",
+        "rules",
+        "place",
+        "silkscreen",
+        "audit",
+        "prepare",
+        "validate-plan",
+        "build",
+        "cloud",
+        "export",
+    }
+)
 EXPORT_MFG_SCRIPT = get_bridge_script_path("export_manufacturing.js")
 MIN_EDA_VERSION = (4, 1, 70)
 VALID_PROVIDERS: tuple[str, ...] = get_args(ProviderName)
@@ -826,7 +846,7 @@ def run_build(
     out_dir: str | Path,
     profile_path: str | Path | None = None,
     iteration: int | None = None,
-    router_preference: Literal["builtin", "freerouting", "none"] = "builtin",
+    router_preference: Literal["builtin", "none"] = "builtin",
     route_timeout_sec: int = 90,
     client: str = "agent",
     provider: str | None = None,
@@ -1067,6 +1087,69 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--profile", default=None, help="Read a specific engineering_profile.yaml instead of default")
     p_prof.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
+    p_rules = sub.add_parser(
+        "rules",
+        help="Read-only hardware engineering parameter book (stackup impedance, IPC-2152 power, cap order, L3 fallback)",
+    )
+    p_rules.add_argument("--project", default=None, help="Input `cloud:<uuid>`, `active`, `.epro2`, or `.eprj3`")
+    p_rules.add_argument("--context", default=None, help="Cached board_context.json (pure offline recompute < 0.5s)")
+    p_rules.add_argument("--out-dir", required=True, help="Output directory for engineering_rules.md/.json & board_context.json")
+    p_rules.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
+    p_rules.add_argument("--board-name", default=None, help="Optional board name for multi-board projects")
+    p_rules.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_rules.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_place = sub.add_parser(
+        "place",
+        help="Deterministic 0-collision placement only (no routing/pours/locks; hands control back to AI + easyeda-cli)",
+    )
+    p_place.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `active`, `.epro2`, or `.eprj3`")
+    p_place.add_argument("--in-place", action="store_true", help="Modify this project directly in place (zero clones)")
+    p_place.add_argument("--clone-name", default=None, help="Create one named working copy in JLCEDA Cloud before placing")
+    p_place.add_argument("--plan", default=None, help="Optional zero-coordinate layout_plan.json (omit for auto baseline)")
+    p_place.add_argument("--context", default=None, help="Optional cached board_context.json")
+    p_place.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
+    p_place.add_argument("--out-dir", default=None, help="Optional directory to save placement_summary.json (and local copy)")
+    p_place.add_argument("--clear-routing", action="store_true", help="Confirm clearing existing traces/pours on a routed board")
+    p_place.add_argument("--board-name", default=None, help="Optional board name for multi-board projects")
+    p_place.add_argument("--cloud-team", default=None, help="Optional JLCEDA Cloud team name or UUID")
+    p_place.add_argument("--cloud-folder", default=None, help="Optional JLCEDA Cloud folder UUID")
+    p_place.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_place.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_silk = sub.add_parser(
+        "silkscreen",
+        help="Standalone 0-collision / 0-upside-down silkscreen cleanup on ANY routed PCB (never touches traces/vias/parts)",
+    )
+    p_silk.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `active`, `.epro2`, or `.eprj3`")
+    p_silk.add_argument("--in-place", action="store_true", help="Update silkscreen in place on this project (zero clones)")
+    p_silk.add_argument("--clone-name", default=None, help="Create one named working copy in JLCEDA Cloud before cleaning silkscreen")
+    p_silk.add_argument("--context", default=None, help="Optional cached board_context.json")
+    p_silk.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
+    p_silk.add_argument("--out-dir", default=None, help="Optional directory to save silkscreen_report.json")
+    p_silk.add_argument("--no-port-labels", action="store_false", dest="add_port_labels", default=True, help="Disable auto USB/Type-C port silkscreen labels")
+    p_silk.add_argument("--no-hide-crowded", action="store_false", dest="hide_crowded", default=True, help="Keep all tiny dense-board passive designators visible")
+    p_silk.add_argument("--board-name", default=None, help="Optional board name for multi-board projects")
+    p_silk.add_argument("--cloud-team", default=None, help="Optional JLCEDA Cloud team name or UUID")
+    p_silk.add_argument("--cloud-folder", default=None, help="Optional JLCEDA Cloud folder UUID")
+    p_silk.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_silk.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_aud = sub.add_parser(
+        "audit",
+        help="Strictly read-only fresh-session hardware audit + surgical coordinate-precise fix list + preview.png",
+    )
+    p_aud.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `active`, or `.eprj3` (read-only, never clones)")
+    p_aud.add_argument("--out-dir", required=True, help="Output directory for audit_report.md/.json/.html & preview.png")
+    p_aud.add_argument("--context", default=None, help="Optional cached board_context.json to skip parse probe")
+    p_aud.add_argument("--plan", default=None, help="Optional layout_plan.json if auditing against a formal plan")
+    p_aud.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
+    p_aud.add_argument("--board-name", default=None, help="Optional board name for multi-board projects")
+    p_aud.add_argument("--no-screenshot", action="store_false", dest="capture_screenshot", default=True, help="Skip preview.png capture")
+    p_aud.add_argument("--fail-on-issues", action="store_true", help="Exit with code 3 when overall_pass is false")
+    p_aud.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_aud.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
     p_prep = sub.add_parser("prepare", help="Parse .eprj3 / .epro2 / cloud:<uuid> + run 3-tier knowledge funnel -> compact summary")
     p_prep.add_argument("--project", required=True, help="Input .eprj3 path, .epro2 file, or cloud:<uuid>")
     p_prep.add_argument("--out-dir", required=True, help="Output directory for context, constraints, and prepare_summary")
@@ -1088,7 +1171,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_bld.add_argument("--out-dir", required=True, help="Output directory for build artifacts & eval_report")
     p_bld.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
     p_bld.add_argument("--iteration", type=int, default=None, help="Iteration index (defaults to plan.iteration)")
-    p_bld.add_argument("--router", choices=["builtin", "freerouting", "none"], default="builtin")
+    p_bld.add_argument("--router", choices=["builtin", "none"], default="builtin")
     p_bld.add_argument("--route-timeout", type=int, default=90, help="Autorouting timeout (sec)")
     p_bld.add_argument("--client", default="agent", help="Host AI client label (codex, claude-code, antigravity, cursor, workbuddy, cline)")
     p_bld.add_argument("--provider", default=None, help=f"Model provider ({', '.join(VALID_PROVIDERS)})")
@@ -1200,6 +1283,127 @@ def main(argv: list[str] | None = None) -> int:
             for k, v in res["highlights"].items():
                 console.print(f"  - {k}: {v}")
         return 0
+
+    if args.command == "rules":
+        res = run_rules_spec(
+            out_dir=args.out_dir,
+            project_path=args.project,
+            context_path=args.context,
+            profile_path=args.profile,
+            board_name=args.board_name,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            console.print(
+                f"[bold green]zhibu-layout rules[/bold green] '{res['project_name']}' "
+                f"({res['copper_layer_count']}L, {res['board_size_mm'][0]}x{res['board_size_mm'][1]}mm, "
+                f"{res['component_count']} comps, {len(res['diff_pairs'])} diff pairs, "
+                f"{len(res['power_rails'])} power rails, L3={len(res['l3_fallback_notices'])}) in {res['elapsed_sec']}s"
+            )
+            console.print(f"  Rules Book MD: {res['artifacts']['engineering_rules_md']}")
+            console.print(f"  Rules JSON:    {res['artifacts']['engineering_rules_json']}")
+            console.print(f"  Context Cache: {res['artifacts']['board_context']}")
+        return int(res["exit_code"])
+
+    if args.command == "place":
+        res = run_place_only(
+            project_path=args.project,
+            in_place=args.in_place,
+            clone_name=args.clone_name,
+            plan_path=args.plan,
+            context_path=args.context,
+            profile_path=args.profile,
+            out_dir=args.out_dir,
+            clear_routing=args.clear_routing,
+            board_name=args.board_name,
+            cloud_team=args.cloud_team,
+            cloud_folder=args.cloud_folder,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            if not res.get("ok"):
+                console.print(f"[bold red]FAIL place[/bold red]: {res.get('error')}")
+            else:
+                d = res["diagnostics"]
+                console.print(
+                    f"[bold green]zhibu-layout place[/bold green] -> {res['target_ref']} "
+                    f"(moved={res['modified_count']}, overlaps={d['overlap_count']}, "
+                    f"out_of_board={d['out_of_board_count']}, holes={d['hole_violation_count']}, "
+                    f"saved={res['saved']}) in {res['elapsed_sec']}s"
+                )
+        return int(res["exit_code"])
+
+    if args.command == "silkscreen":
+        res = run_silkscreen_only(
+            project_path=args.project,
+            in_place=args.in_place,
+            clone_name=args.clone_name,
+            context_path=args.context,
+            profile_path=args.profile,
+            out_dir=args.out_dir,
+            add_port_labels=args.add_port_labels,
+            hide_crowded=args.hide_crowded,
+            board_name=args.board_name,
+            cloud_team=args.cloud_team,
+            cloud_folder=args.cloud_folder,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            if not res.get("ok"):
+                console.print(f"[bold red]FAIL silkscreen[/bold red]: {res.get('error')}")
+            else:
+                st = res["silkscreen_stats"]
+                console.print(
+                    f"[bold green]zhibu-layout silkscreen[/bold green] -> {res['target_ref']} "
+                    f"(updated={st.get('designatorsUpdated', 0)}, hidden_crowded={st.get('designatorsHiddenCrowded', 0)}, "
+                    f"user_nudged={st.get('userStringsNudged', 0)}, unresolved={st.get('designatorsUnresolvedCollision', 0)}, "
+                    f"saved={res['saved']}) in {res['elapsed_sec']}s"
+                )
+        return int(res["exit_code"])
+
+    if args.command == "audit":
+        res = run_standalone_audit(
+            project_path=args.project,
+            out_dir=args.out_dir,
+            context_path=args.context,
+            plan_path=args.plan,
+            profile_path=args.profile,
+            capture_screenshot=args.capture_screenshot,
+            board_name=args.board_name,
+            fail_on_issues=args.fail_on_issues,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            tbl = Table(title=f"zhibu-layout audit ({res['project_name']})")
+            tbl.add_column("Metric", style="cyan")
+            tbl.add_column("Value", style="bold")
+            tbl.add_row("Overall Pass", "PASS" if res["overall_pass"] else "NEEDS_FIX")
+            tbl.add_row("Fresh-Session DRC", f"{res['drc_error_count']} ({res['drc_state']})")
+            tbl.add_row("Unrouted Ratlines", str(res["unrouted_ratlines"]))
+            tbl.add_row("Copper / Length / Vias", f"{res['copper_layer_count']}L / {res['total_trace_length_mm']:.1f} mm / {res['via_count']} vias")
+            if res["diff_pairs_total"] > 0:
+                tbl.add_row("Diff Pairs Passed", f"{res['diff_pairs_passed']} / {res['diff_pairs_total']} (max skew {res['diff_pair_max_skew_mm']} mm)")
+            if res["inner1_signal_line_count"] is not None:
+                tbl.add_row("INNER_1 Non-GND Lines", str(res["inner1_signal_line_count"]))
+            tbl.add_row("Silkscreen Collisions / Upside", f"{res['silkscreen_collision_count']} / {res['silkscreen_upside_down_count']}")
+            tbl.add_row("Actionable Fixes", str(res["actionable_fix_count"]))
+            tbl.add_row("Wall Latency", f"{res['elapsed_sec']}s")
+            tbl.add_row("Audit Report MD", str(res["artifacts"]["audit_report_md"]))
+            tbl.add_row("Audit Report HTML", str(res["artifacts"]["audit_report_html"]))
+            if res["artifacts"].get("preview_png"):
+                tbl.add_row("Preview PNG", str(res["artifacts"]["preview_png"]))
+            console.print(tbl)
+            for fx in res["actionable_fixes"][:10]:
+                console.print(f"  [yellow][{fx['fix_id']}][{fx['severity']}][{fx['category']}][/yellow] {fx['root_cause']} -> {fx['suggested_action']}")
+        return int(res["exit_code"])
 
     if args.command == "prepare":
         res = run_prepare(

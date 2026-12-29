@@ -1,5 +1,168 @@
 {
   "$defs": {
+    "ActionableFix": {
+      "additionalProperties": false,
+      "properties": {
+        "fix_id": {
+          "title": "Fix Id",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "P0_BLOCKER",
+            "P1_ELECTRICAL",
+            "P2_DFM"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "DRC",
+            "UNROUTED",
+            "DIFF_SKEW",
+            "POWER_AMPACITY",
+            "REF_PLANE",
+            "DECOUPLING_DIST",
+            "DECOUPLING_ORDER",
+            "DECOUPLING_GND_VIA",
+            "CRYSTAL",
+            "MOUNTING_KEEPOUT",
+            "SILKSCREEN"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "target_designators": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Designators",
+          "type": "array"
+        },
+        "target_nets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Nets",
+          "type": "array"
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Layer"
+        },
+        "location_mm": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location Mm"
+        },
+        "segment_mm": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Segment Mm"
+        },
+        "measured": {
+          "title": "Measured",
+          "type": "string"
+        },
+        "limit": {
+          "title": "Limit",
+          "type": "string"
+        },
+        "root_cause": {
+          "title": "Root Cause",
+          "type": "string"
+        },
+        "suggested_tool": {
+          "default": "easyeda-cli",
+          "enum": [
+            "easyeda-cli",
+            "zhibu-layout silkscreen",
+            "zhibu-layout place",
+            "manual_review"
+          ],
+          "title": "Suggested Tool",
+          "type": "string"
+        },
+        "suggested_action": {
+          "title": "Suggested Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fix_id",
+        "severity",
+        "category",
+        "measured",
+        "limit",
+        "root_cause",
+        "suggested_action"
+      ],
+      "title": "ActionableFix",
+      "type": "object"
+    },
     "ConstraintCheckResult": {
       "additionalProperties": false,
       "properties": {
@@ -69,6 +232,148 @@
         "detail"
       ],
       "title": "ConstraintCheckResult",
+      "type": "object"
+    },
+    "DiffPairMeasurement": {
+      "additionalProperties": false,
+      "properties": {
+        "pair_name": {
+          "title": "Pair Name",
+          "type": "string"
+        },
+        "protocol": {
+          "title": "Protocol",
+          "type": "string"
+        },
+        "pos_net": {
+          "title": "Pos Net",
+          "type": "string"
+        },
+        "neg_net": {
+          "title": "Neg Net",
+          "type": "string"
+        },
+        "pos_length_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pos Length Mm"
+        },
+        "neg_length_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Neg Length Mm"
+        },
+        "skew_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skew Mm"
+        },
+        "limit_mm": {
+          "exclusiveMinimum": 0.0,
+          "title": "Limit Mm",
+          "type": "number"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "shorter_net": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shorter Net"
+        },
+        "suggested_tune_layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggested Tune Layer"
+        },
+        "suggested_tune_segment_mm": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggested Tune Segment Mm"
+        }
+      },
+      "required": [
+        "pair_name",
+        "protocol",
+        "pos_net",
+        "neg_net",
+        "limit_mm",
+        "passed"
+      ],
+      "title": "DiffPairMeasurement",
       "type": "object"
     },
     "DrcViolationItem": {
@@ -329,6 +634,12 @@
           "title": "Silkscreen Upside Down Count",
           "type": "integer"
         },
+        "silkscreen_hidden_crowded_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Silkscreen Hidden Crowded Count",
+          "type": "integer"
+        },
         "crystal_mcu_distance_mm": {
           "anyOf": [
             {
@@ -388,6 +699,67 @@
           ],
           "default": null,
           "title": "Decoupling Gnd Via Max Dist Mm"
+        },
+        "impedance_stackup_preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Impedance Stackup Preset"
+        },
+        "impedance_diff_summary": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Impedance Diff Summary",
+          "type": "array"
+        },
+        "capacitor_order_checked_rails": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Capacitor Order Checked Rails",
+          "type": "integer"
+        },
+        "capacitor_order_violations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Capacitor Order Violations",
+          "type": "array"
+        },
+        "inner1_signal_line_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inner1 Signal Line Count"
+        },
+        "inner2_split_plane_risk": {
+          "default": false,
+          "title": "Inner2 Split Plane Risk",
+          "type": "boolean"
+        },
+        "diff_pairs_total": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Diff Pairs Total",
+          "type": "integer"
+        },
+        "diff_pairs_passed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Diff Pairs Passed",
+          "type": "integer"
         },
         "power_net_verifications": {
           "items": {
@@ -564,7 +936,6 @@
         "router_backend": {
           "enum": [
             "lceda_builtin",
-            "freerouting_dsn_ses",
             "placement_only_fallback"
           ],
           "title": "Router Backend",
@@ -759,6 +1130,20 @@
         "$ref": "#/$defs/UnroutedNetItem"
       },
       "title": "Unrouted Nets",
+      "type": "array"
+    },
+    "diff_pair_measurements": {
+      "items": {
+        "$ref": "#/$defs/DiffPairMeasurement"
+      },
+      "title": "Diff Pair Measurements",
+      "type": "array"
+    },
+    "actionable_fixes": {
+      "items": {
+        "$ref": "#/$defs/ActionableFix"
+      },
+      "title": "Actionable Fixes",
       "type": "array"
     },
     "feedback_for_next_iter": {

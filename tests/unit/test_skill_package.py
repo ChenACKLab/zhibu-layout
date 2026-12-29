@@ -39,8 +39,19 @@ def test_canonical_skill_frontmatter_and_discovery_hygiene() -> None:
     for leak in forbidden_workflow_leaks:
         assert leak not in low_desc, f"description leaks workflow summary ({leak!r}): {desc!r}"
 
-    # Body must reference core atomic CLI commands and both reference files
-    for token in ("doctor", "profile", "prepare", "validate-plan", "build", "preview.png", "L3_FALLBACK"):
+    # Body must reference core exoskeleton atomic CLI commands and both reference files
+    for token in (
+        "doctor",
+        "profile",
+        "rules",
+        "place",
+        "silkscreen",
+        "audit",
+        "easyeda-cli",
+        "build",
+        "preview.png",
+        "L3_FALLBACK",
+    ):
         assert token in body, f"SKILL.md body missing required workflow token: {token}"
 
 

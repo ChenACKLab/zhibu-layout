@@ -20,7 +20,7 @@ ProviderName = Literal[
     "minimax",
     "other",
 ]
-RouterBackend = Literal["lceda_builtin", "freerouting_dsn_ses", "placement_only_fallback"]
+RouterBackend = Literal["lceda_builtin", "placement_only_fallback"]
 
 
 class VerificationSession(BaseModel):
@@ -89,11 +89,20 @@ class PhysicalEngineeringMetrics(BaseModel):
     silkscreen_checked_count: int = Field(default=0, ge=0)
     silkscreen_collision_count: int = Field(default=0, ge=0)
     silkscreen_upside_down_count: int = Field(default=0, ge=0)
+    silkscreen_hidden_crowded_count: int = Field(default=0, ge=0)
     crystal_mcu_distance_mm: float | None = None
     crystal_underneath_wire_crossings: int | None = None
     crystal_via_fence_count: int | None = None
     decoupling_gnd_via_avg_dist_mm: float | None = None
     decoupling_gnd_via_max_dist_mm: float | None = None
+    impedance_stackup_preset: str | None = None
+    impedance_diff_summary: list[str] = Field(default_factory=list)
+    capacitor_order_checked_rails: int = Field(default=0, ge=0)
+    capacitor_order_violations: list[str] = Field(default_factory=list)
+    inner1_signal_line_count: int | None = None
+    inner2_split_plane_risk: bool = False
+    diff_pairs_total: int = Field(default=0, ge=0)
+    diff_pairs_passed: int = Field(default=0, ge=0)
     power_net_verifications: list[PowerNetVerification] = Field(default_factory=list)
 
 
@@ -157,6 +166,58 @@ class UnroutedNetItem(BaseModel):
     unrouted_count: int = Field(ge=1)
 
 
+class DiffPairMeasurement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pair_name: str
+    protocol: str
+    pos_net: str
+    neg_net: str
+    pos_length_mm: float | None = None
+    neg_length_mm: float | None = None
+    skew_mm: float | None = None
+    limit_mm: float = Field(gt=0.0)
+    passed: bool
+    shorter_net: str | None = None
+    suggested_tune_layer: str | None = None
+    suggested_tune_segment_mm: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+
+FixSeverity = Literal["P0_BLOCKER", "P1_ELECTRICAL", "P2_DFM"]
+FixCategory = Literal[
+    "DRC",
+    "UNROUTED",
+    "DIFF_SKEW",
+    "POWER_AMPACITY",
+    "REF_PLANE",
+    "DECOUPLING_DIST",
+    "DECOUPLING_ORDER",
+    "DECOUPLING_GND_VIA",
+    "CRYSTAL",
+    "MOUNTING_KEEPOUT",
+    "SILKSCREEN",
+]
+SuggestedTool = Literal["easyeda-cli", "zhibu-layout silkscreen", "zhibu-layout place", "manual_review"]
+
+
+class ActionableFix(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fix_id: str
+    severity: FixSeverity
+    category: FixCategory
+    target_designators: list[str] = Field(default_factory=list)
+    target_nets: list[str] = Field(default_factory=list)
+    layer: str | None = None
+    location_mm: tuple[float, float] | None = None
+    segment_mm: tuple[tuple[float, float], tuple[float, float]] | None = None
+    measured: str
+    limit: str
+    root_cause: str
+    suggested_tool: SuggestedTool = "easyeda-cli"
+    suggested_action: str
+
+
 class EvalReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -170,4 +231,6 @@ class EvalReport(BaseModel):
     constraint_checks: list[ConstraintCheckResult] = Field(default_factory=list)
     drc_violations: list[DrcViolationItem] = Field(default_factory=list)
     unrouted_nets: list[UnroutedNetItem] = Field(default_factory=list)
+    diff_pair_measurements: list[DiffPairMeasurement] = Field(default_factory=list)
+    actionable_fixes: list[ActionableFix] = Field(default_factory=list)
     feedback_for_next_iter: list[str] = Field(default_factory=list)

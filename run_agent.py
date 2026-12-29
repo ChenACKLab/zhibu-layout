@@ -64,7 +64,7 @@ def run_closed_loop(
     agent_provider: ProviderName = "google",
     agent_model_name: str = "gemini-agent-host",
     max_iters: int = 3,
-    router_preference: Literal["builtin", "freerouting", "none"] = "builtin",
+    router_preference: Literal["builtin", "none"] = "builtin",
     route_timeout_sec: int = 90,
     plan_only: bool = False,
     profile_path: str | Path | None = None,
@@ -358,7 +358,7 @@ def main() -> None:
     parser.add_argument("--agent-provider", choices=list(get_args(ProviderName)), default="google")
     parser.add_argument("--agent-model", default="gemini-agent-host", help="Model label recorded in telemetry for --planner-mode agent-plan")
     parser.add_argument("--max-iters", type=int, default=3, help="Maximum closed-loop self-correction iterations (default: 3)")
-    parser.add_argument("--router", choices=["builtin", "freerouting", "none"], default="builtin")
+    parser.add_argument("--router", choices=["builtin", "none"], default="builtin")
     parser.add_argument("--route-timeout", type=int, default=90, help="Autorouting timeout per iteration (sec)")
     parser.add_argument("--plan-only", action="store_true", help="Human-in-the-loop mode: stop after producing layout_plan.json")
     parser.add_argument("--profile", default=None, help="Path to user engineering_profile.yaml (copper oz, temp rise, pad connection, routing order)")

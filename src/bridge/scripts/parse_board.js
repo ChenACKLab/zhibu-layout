@@ -3,6 +3,7 @@
 
 const args = (typeof __CLI__ !== 'undefined' && __CLI__.args) ? __CLI__.args : {};
 const targetBoardName = args.boardName || null;
+const skipSchematic = Boolean(args.skipSchematic);
 
 let project = null;
 for (let attempt = 0; attempt < 30; attempt++) {
@@ -24,16 +25,35 @@ if (pcbs.length === 0) {
   throw new Error(`Project '${project.friendlyName || project.name}' contains no PCB documents.`);
 }
 
-let targetPcb = pcbs[0];
+const orderedPcbs = [];
 if (targetBoardName) {
   const matched = pcbs.find((p) => p.parentBoardName === targetBoardName || p.name === targetBoardName);
-  if (matched) targetPcb = matched;
+  if (matched) orderedPcbs.push(matched);
+}
+// In JLCEDA Cloud multi-board projects, root PCB1 may omit parentBoardName transiently — prefer populated PCB over blank siblings!
+for (const p of pcbs) {
+  if (!orderedPcbs.includes(p) && (!p.parentBoardName || p.name === 'PCB1' || p.parentBoardName === 'Board1')) {
+    orderedPcbs.push(p);
+  }
+}
+for (const p of pcbs) {
+  if (!orderedPcbs.includes(p)) orderedPcbs.push(p);
 }
 
-const pcbTabId = await eda.dmt_EditorControl.openDocument(targetPcb.uuid);
-if (pcbTabId) {
-  await eda.dmt_EditorControl.waitForDocumentReady(pcbTabId, 30000);
-  await eda.dmt_EditorControl.activateDocument(pcbTabId);
+let targetPcb = orderedPcbs[0];
+let pcbTabId = null;
+let rawComponents = [];
+for (const candPcb of orderedPcbs) {
+  const tabId = await eda.dmt_EditorControl.openDocument(candPcb.uuid);
+  if (tabId) {
+    await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000);
+    await eda.dmt_EditorControl.activateDocument(tabId);
+  }
+  const probeComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+  targetPcb = candPcb;
+  pcbTabId = tabId;
+  rawComponents = probeComps;
+  if (probeComps.length > 0 || orderedPcbs.length === 1) break;
 }
 
 // 1. Origin, layers, stackup
@@ -115,8 +135,10 @@ try {
   }
 } catch (_) {}
 
-// 5. Components & their pads
-const rawComponents = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+// 5. Components & their pads (reuse probeComps from populated-PCB selection)
+if (!rawComponents || rawComponents.length === 0) {
+  rawComponents = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+}
 const componentPadIds = new Set();
 const components = [];
 
@@ -233,8 +255,9 @@ try {
   }
 } catch (_) {}
 
-// 7. Schematic component coordinates for functional clustering
+// 7. Schematic component coordinates for functional clustering (optional; skipped for fast audit/rules/silkscreen)
 const schematicComponents = [];
+if (!skipSchematic) {
 try {
   const targetSch = schematics.find((s) => s.parentBoardName === targetPcb.parentBoardName) || schematics[0];
   if (targetSch && Array.isArray(targetSch.page)) {
@@ -261,6 +284,7 @@ try {
     if (pcbTabId) await eda.dmt_EditorControl.activateDocument(pcbTabId);
   }
 } catch (_) {}
+}
 
 return {
   project: {
