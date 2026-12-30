@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -95,6 +98,104 @@ def _check_mutation_target_policy(
             ),
         }
     return None
+
+
+@dataclass(frozen=True)
+class OpenedMutationTarget:
+    session_id: str
+    target_ref: str
+    cloud_project_uuid: str | None = None
+    cloud_project_name: str | None = None
+    local_write_back_dir: Path | None = None
+
+
+@contextmanager
+def open_mutation_target(
+    cli: LcedaCli,
+    resolved: str | Path,
+    *,
+    in_place: bool,
+    clone_name: str | None = None,
+    out_dir: str | Path | None = None,
+    default_copy_subdir: str = "working_project",
+    cloud_team: str | None = None,
+    cloud_folder: str | None = None,
+    headless: bool = True,
+) -> Iterator[OpenedMutationTarget]:
+    """Open `cloud:<uuid>`, `.epro2`/`.epro`, or local `.eprj3` for guarded in-place or copied edits."""
+    ref = parse_project_ref(resolved)
+    if ref.kind == "cloud" and ref.cloud_uuid:
+        if in_place:
+            cm = cli.open_cloud_project(ref.cloud_uuid, headless=headless)
+            target_cloud_name: str | None = None
+        else:
+            assert clone_name is not None
+            ts_slug = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
+            cm = cli.open_cloud_project(
+                None,
+                headless=headless,
+                clone_from_uuid=ref.cloud_uuid,
+                friendly_name=clone_name,
+                project_name=f"{sanitize_cloud_project_slug(clone_name)}-{ts_slug}",
+                team_hint=cloud_team,
+                folder_uuid=cloud_folder,
+            )
+            target_cloud_name = clone_name
+        with cm as cs:
+            yield OpenedMutationTarget(
+                session_id=cs.session.session_id,
+                target_ref=f"cloud:{cs.project_uuid}",
+                cloud_project_uuid=cs.project_uuid,
+                cloud_project_name=target_cloud_name or cs.friendly_name,
+            )
+        return
+
+    if ref.kind == "epro" and ref.path is not None:
+        if not clone_name:
+            raise ValueError("Mutating an `.epro2`/`.epro` archive requires `--clone-name <name>`.")
+        ts_slug = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
+        with cli.open_cloud_project(
+            None,
+            headless=headless,
+            import_epro2_path=ref.path,
+            friendly_name=clone_name,
+            project_name=f"{sanitize_cloud_project_slug(clone_name)}-{ts_slug}",
+            team_hint=cloud_team,
+            folder_uuid=cloud_folder,
+        ) as cs:
+            yield OpenedMutationTarget(
+                session_id=cs.session.session_id,
+                target_ref=f"cloud:{cs.project_uuid}",
+                cloud_project_uuid=cs.project_uuid,
+                cloud_project_name=clone_name,
+            )
+        return
+
+    src_dir, src_eprj3 = resolve_eprj3_entry(resolved)
+    if in_place:
+        write_back_dir = src_dir
+    elif out_dir is not None:
+        sub = sanitize_cloud_project_slug(clone_name) if clone_name else default_copy_subdir
+        write_back_dir = Path(out_dir).resolve() / sub
+    elif clone_name:
+        write_back_dir = src_dir.parent / clone_name
+    else:
+        raise ValueError(
+            "Local `.eprj3` mutation requires `--in-place`, `--out-dir <dir>`, or `--clone-name <name>` "
+            "so the source project is never overwritten silently."
+        )
+    target_eprj3 = (write_back_dir / src_eprj3.name).resolve()
+    with cli.open_eprj3(
+        src_eprj3,
+        write_back_dir=write_back_dir,
+        headless=headless,
+        force_stage_copy=True,
+    ) as staged:
+        yield OpenedMutationTarget(
+            session_id=staged.session.session_id,
+            target_ref=str(target_eprj3).replace("\\", "/"),
+            local_write_back_dir=write_back_dir,
+        )
 
 
 def _render_engineering_rules_markdown(

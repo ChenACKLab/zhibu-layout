@@ -30,9 +30,9 @@ import numpy as np
 from shapely import contains_xy
 from shapely.geometry import LineString, Point, Polygon
 
-from src.bridge.lceda_cli import LcedaCli, parse_project_ref
+from src.bridge.lceda_cli import LcedaCli
 from src.bridge.units import mm_to_mil
-from src.engine.exoskeleton import _check_mutation_target_policy, _resolve_active_alias
+from src.engine.exoskeleton import _check_mutation_target_policy, _resolve_active_alias, open_mutation_target
 from src.schemas.board_context import BoardContext
 
 _DIRS_8 = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
@@ -326,7 +326,7 @@ class BoardScene:
         via_clr: float = 10.5,
         board_margin: float = 18.0,
     ) -> bool:
-        """Check via clearance (default `via_clr=10.5 mil` respects JLCEDA `holeToHole=10 mil` for 16/8 vias!)."""
+        """Check via clearance across ALL vias (same-net included) to respect `holeToHole >= 10 mil`."""
         if not self.inside_board(x, y, board_margin):
             return False
         skip_nets = allowed_nets if allowed_nets is not None else {net}
@@ -347,8 +347,7 @@ class BoardScene:
             elif pt.distance(pd["poly"]) < pad_lim:
                 return False
         for v in self.vias:
-            if v["net"] in skip_nets:
-                continue
+            # Enforce hole-to-hole / annular clearance against ALL vias, including same-net vias.
             if math.hypot(x - float(v["x"]), y - float(v["y"])) < r + float(v["d"]) * 0.5 + via_clr:
                 return False
         for s in self.segs:
@@ -1131,7 +1130,12 @@ def tune_pair_skew_in_scene(
     pad_clr: float = 5.2,
     track_clr: float = 4.6,
 ) -> dict[str, Any]:
-    """Add compact 45-deg chamfered trombone bumps on the shorter leg without breaking clearance."""
+    """Add compact 45-deg chamfered trombone bumps on the shorter leg (in-memory prototype ONLY).
+
+    WARNING: Do NOT wire directly to live JLCEDA primitive commits without tracking deleted
+    primitive IDs and calling `pcb_PrimitiveLine.delete(...)` — popping from `scene.segs` shifts
+    existing indices and leaves overlapping live copper tracks.
+    """
     lp = scene.net_length(net_p)
     ln = scene.net_length(net_n)
     diff = abs(lp - ln)
@@ -1348,6 +1352,17 @@ def run_route_pairs_cli(
     if guard_err is not None:
         return guard_err
 
+    if tune_skew_mm is not None:
+        return {
+            "ok": False,
+            "exit_code": 2,
+            "error": (
+                "`--tune-skew-mm` is disabled in `zhibu-layout route-pair` because it pops existing "
+                "live segments without calling `pcb_PrimitiveLine.delete(...)` (risks overlapping double tracks). "
+                "Route coupled pairs first, then tune skew directly in-place via official `easyeda-cli`."
+            ),
+        }
+
     spec = json.loads(Path(edges_json_path).read_text(encoding="utf-8-sig"))
     edges = list(spec.get("edges") or [])
     bridges = list(spec.get("bridges") or [])
@@ -1357,12 +1372,17 @@ def run_route_pairs_cli(
         raw_h = json.loads(Path(npth_json_path).read_text(encoding="utf-8-sig"))
         npth_holes = [(float(h[0]), float(h[1]), float(h[2]) if len(h) >= 3 else 17.0) for h in raw_h]
 
-    ref = parse_project_ref(resolved)
-    if not (ref.kind == "cloud" and ref.cloud_uuid and in_place):
-        raise ValueError("`zhibu-layout route-pair` expects `--in-place` on your working `cloud:<uuid>` or `active` project.")
-
-    with active_cli.open_cloud_project(ref.cloud_uuid, headless=headless) as cs:
-        sid = cs.session.session_id
+    with open_mutation_target(
+        active_cli,
+        resolved,
+        in_place=in_place,
+        clone_name=clone_name,
+        out_dir=out_dir,
+        default_copy_subdir="route_pair_project",
+        headless=headless,
+    ) as opened:
+        sid = opened.session_id
+        target_ref = opened.target_ref
         live = fetch_live_board_geom(active_cli, sid)
         scene = BoardScene.from_live(live, context=ctx, npth_holes_mil=npth_holes)
         seg0, via0 = len(scene.segs), len(scene.vias)
@@ -1400,19 +1420,6 @@ def run_route_pairs_cli(
             if not r.get("ok"):
                 blocked_items.append(entry)
 
-        tune_results: list[dict[str, Any]] = []
-        if tune_skew_mm is not None:
-            seen_pairs: set[tuple[str, str]] = set()
-            for ed in edges:
-                np_ = str(scene.pad_of(ed["p_start"][0], ed["p_start"][1])["net"])
-                nn_ = str(scene.pad_of(ed["n_start"][0], ed["n_start"][1])["net"])
-                if (np_, nn_) in seen_pairs:
-                    continue
-                seen_pairs.add((np_, nn_))
-                tune_results.append(
-                    {"pair": f"{np_}/{nn_}", **tune_pair_skew_in_scene(scene, np_, nn_, target_skew_mil=tune_skew_mm / 0.0254, width=width_mil)}
-                )
-
         new_segs = scene.segs[seg0:]
         new_vias = scene.vias[via0:]
         if new_segs or new_vias:
@@ -1440,7 +1447,7 @@ return true;
     payload = {
         "ok": len(blocked_items) == 0,
         "exit_code": 0 if len(blocked_items) == 0 else 2,
-        "target_ref": f"cloud:{ref.cloud_uuid}",
+        "target_ref": target_ref,
         "total_edges": len(edges),
         "coupled_count": coupled_ok,
         "blocked_count": len(blocked_items),
@@ -1448,7 +1455,7 @@ return true;
         "added_vias": len(new_vias),
         "results": results,
         "blocked": blocked_items,
-        "tune_results": tune_results,
+        "tune_results": [],
         "elapsed_sec": round(time.perf_counter() - t0, 3),
     }
     if out_dir is not None:

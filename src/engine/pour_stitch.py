@@ -22,10 +22,10 @@ from typing import Any
 
 from shapely.geometry import Point, Polygon
 
-from src.bridge.lceda_cli import LcedaCli, parse_project_ref
+from src.bridge.lceda_cli import LcedaCli
 from src.bridge.units import mm_to_mil
 from src.engine.coupled_router import BoardScene, fetch_live_board_geom
-from src.engine.exoskeleton import _check_mutation_target_policy, _resolve_active_alias
+from src.engine.exoskeleton import _check_mutation_target_policy, _resolve_active_alias, open_mutation_target
 from src.engine.power_calc import compute_power_net_plans
 from src.parser.board_parser import PARSE_SCRIPT, normalize_raw_board
 from src.schemas.board_context import BoardContext
@@ -287,10 +287,6 @@ def run_pour_stitch(
     if guard_err is not None:
         return guard_err
 
-    ref = parse_project_ref(resolved)
-    if not (ref.kind == "cloud" and ref.cloud_uuid and in_place):
-        raise ValueError("`zhibu-layout pour-stitch` expects `--in-place` on your working `cloud:<uuid>` or `active` project.")
-
     npth_holes: list[tuple[float, float, float]] = []
     if npth_json_path:
         raw_h = json.loads(Path(npth_json_path).read_text(encoding="utf-8-sig"))
@@ -300,12 +296,21 @@ def run_pour_stitch(
     cli_version = active_cli.get_version()
     run_mode = active_cli.mode_query()
 
-    with active_cli.open_cloud_project(ref.cloud_uuid, headless=headless) as cs:
-        sid = cs.session.session_id
+    with open_mutation_target(
+        active_cli,
+        resolved,
+        in_place=in_place,
+        clone_name=clone_name,
+        out_dir=out_dir,
+        default_copy_subdir="pour_stitch_project",
+        headless=headless,
+    ) as opened:
+        sid = opened.session_id
+        target_ref = opened.target_ref
         eff_ctx = cached_ctx
         if eff_ctx is None:
             raw_parse = active_cli.invoke_file(sid, PARSE_SCRIPT, args={"boardName": board_name, "skipSchematic": True}, timeout_ms=90000)
-            eff_ctx = normalize_raw_board(raw_parse, project_path=f"cloud:{ref.cloud_uuid}", cli_version=cli_version, run_mode=run_mode)
+            eff_ctx = normalize_raw_board(raw_parse, project_path=target_ref, cli_version=cli_version, run_mode=run_mode)
 
         live = fetch_live_board_geom(active_cli, sid)
         scene = BoardScene.from_live(live, context=eff_ctx, npth_holes_mil=npth_holes)
@@ -408,7 +413,7 @@ return {
     payload = {
         "ok": ok_flag,
         "exit_code": 0 if ok_flag else 1,
-        "target_ref": f"cloud:{ref.cloud_uuid}",
+        "target_ref": target_ref,
         "stats": stats,
         "local_power_pours": [lp["net"] for lp in local_pours],
         "gnd_pour_layers": [gp["layer"] for gp in gnd_pours],

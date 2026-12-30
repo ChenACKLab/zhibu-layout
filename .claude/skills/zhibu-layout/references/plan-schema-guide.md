@@ -1,6 +1,9 @@
 # `LayoutPlan` Schema & Guardrail Quick Guide
 
-Use this reference during **Step 3** when authoring `<run_dir>/layout_plan_iter<N>.json`. Every model uses Pydantic `ConfigDict(extra="forbid")` — **any `x_mm`, `y_mm`, or unknown key immediately fails `validate-plan`**.
+> **[仅简单 2L 兼容模式可选，V3 工作流无需手写]**  
+> 在 V3 七命令外骨骼工作流（`rules` → `place` → `route-pair` → `route-native` → `pour-stitch` → `silkscreen` → `audit`）中，`place` 可省略 `--plan` 直接执行基线无碰撞布局，无需手写 `layout_plan.json`。仅在运行旧版 `prepare` → `validate-plan` → `build`（简单 2 层一键原型）或显式给 `place` 传 `--plan` 时参考本文件。
+
+Use this reference when authoring `<run_dir>/layout_plan_iter<N>.json`. Every model uses Pydantic `ConfigDict(extra="forbid")` — **any `x_mm`, `y_mm`, or unknown key immediately fails `validate-plan`**.
 
 ## Required Top-Level Fields
 

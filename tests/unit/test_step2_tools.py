@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import json
 import math
+from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from shapely.geometry import Point
 
 from src.engine.coupled_router import (
     BoardScene,
     pad_polygon_mil,
     route_coupled_pair,
+    run_route_pairs_cli,
     tune_pair_skew_in_scene,
 )
-from src.engine.native_route import build_native_route_config
+from src.engine.exoskeleton import open_mutation_target
+from src.engine.native_route import build_native_route_config, run_native_route
 from src.engine.pour_stitch import (
     plan_decoupling_and_stitch_gnd_vias,
     plan_epad_and_tvs_gnd_vias,
     plan_power_and_gnd_pours,
+    run_pour_stitch,
 )
 from tests.unit.test_exoskeleton_v3 import _make_dense_4l_usb3_context
 
@@ -195,3 +203,125 @@ def test_pour_stitch_places_epad_3x3_tvs_center_dec_vias_and_bottom_power_pours(
     for i in range(len(epad_vias)):
         for j in range(i + 1, len(epad_vias)):
             assert math.hypot(epad_vias[i]["x"] - epad_vias[j]["x"], epad_vias[i]["y"] - epad_vias[j]["y"]) >= 27.0
+
+
+def test_via_clear_rejects_same_net_stacked_or_too_close_vias() -> None:
+    scene = BoardScene.from_live(
+        {
+            "comps": [],
+            "vias": [{"net": "GND", "x": 400.0, "y": 400.0, "h": 8.0, "d": 16.0}],
+            "lines": [],
+            "outlineMil": [[0, 0], [900, 0], [900, 800], [0, 800]],
+        }
+    )
+    # Exact stack & < (8 + 8 + 10.5 = 26.5 mil) center distance must BOTH be rejected on same net!
+    assert scene.via_clear("GND", 400.0, 400.0, 16.0) is False
+    assert scene.via_clear("GND", 420.0, 400.0, 16.0) is False
+    assert scene.via_clear("GND", 427.0, 400.0, 16.0) is True
+
+
+def test_route_pair_cli_disables_tune_skew_mm(tmp_path: Path) -> None:
+    edges = tmp_path / "edges.json"
+    edges.write_text(json.dumps({"edges": []}), encoding="utf-8")
+    proj_dir = tmp_path / "demo"
+    proj_dir.mkdir()
+    eprj3 = proj_dir / "demo.eprj3"
+    eprj3.write_text("{}", encoding="utf-8")
+
+    class _NoCallCli:
+        pass
+
+    res = run_route_pairs_cli(
+        project_path=eprj3,
+        edges_json_path=edges,
+        in_place=True,
+        tune_skew_mm=0.08,
+        cli=_NoCallCli(),  # type: ignore[arg-type]
+    )
+    assert res["ok"] is False
+    assert res["exit_code"] == 2
+    assert "disabled" in res["error"].lower()
+
+
+def test_local_eprj3_accepted_by_open_mutation_target_and_step2_runners(tmp_path: Path) -> None:
+    proj_dir = tmp_path / "board_proj"
+    proj_dir.mkdir()
+    eprj3 = proj_dir / "board_proj.eprj3"
+    eprj3.write_text("{}", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    edges = tmp_path / "edges.json"
+    edges.write_text(json.dumps({"edges": []}), encoding="utf-8")
+    ctx_path = tmp_path / "ctx.json"
+    ctx_path.write_text(_make_dense_4l_usb3_context().model_dump_json(), encoding="utf-8")
+
+    opened_calls: list[tuple[Path, Path]] = []
+
+    class _FakeCli:
+        def get_version(self) -> str:
+            return "4.1.128"
+
+        def mode_query(self) -> str:
+            return "OFFLINE"
+
+        @contextmanager
+        def open_eprj3(self, src: Path, *, write_back_dir: Path, headless: bool, force_stage_copy: bool):
+            opened_calls.append((Path(src).resolve(), Path(write_back_dir).resolve()))
+            yield SimpleNamespace(session=SimpleNamespace(session_id="sess-local"))
+
+        def invoke_code(self, session_id: str, code: str, args=None, timeout_ms: int = 30000):
+            if "getAllDifferentialPairs" in code:
+                return []
+            if "startAutoRouting" in code:
+                return {"jobId": "job-1"}
+            if "getAutoJobStatus" in code:
+                return {"state": "completed"}
+            if "getAutoJobLog" in code:
+                return {"logs": ["done"]}
+            if "createdViaIds" in code:
+                return {"addedSegs": 0, "addedVias": 0, "rolledBackVias": [], "pours": 4, "ratlines": 0, "nonNoConnDrc": {}}
+            if "rawComps" in code:
+                return {"comps": [], "standalone": [], "vias": [], "lines": []}
+            if "getRatlines" in code:
+                return {"saved": True, "lines": 0, "byLayer": {}, "inner1NonGnd": 0, "vias": 0, "ratlineTotal": 0, "unroutedByNet": {}, "nonNoConnDrc": {}}
+            return True
+
+    fake = _FakeCli()
+    with pytest.raises(ValueError, match="requires"):
+        with open_mutation_target(fake, eprj3, in_place=False):  # type: ignore[arg-type]
+            pass
+
+    with open_mutation_target(fake, eprj3, in_place=False, out_dir=out_dir) as target:  # type: ignore[arg-type]
+        assert target.target_ref.endswith("working_project/board_proj.eprj3")
+        assert "cloud:" not in target.target_ref
+
+    rp = run_route_pairs_cli(
+        project_path=eprj3,
+        edges_json_path=edges,
+        in_place=True,
+        context_path=ctx_path,
+        cli=fake,  # type: ignore[arg-type]
+    )
+    assert rp["ok"] is True and rp["target_ref"].endswith("board_proj.eprj3")
+    assert "cloud:" not in rp["target_ref"]
+
+    ps = run_pour_stitch(
+        project_path=eprj3,
+        in_place=True,
+        context_path=ctx_path,
+        out_dir=out_dir,
+        cli=fake,  # type: ignore[arg-type]
+    )
+    assert ps["ok"] is True and ps["target_ref"].endswith("board_proj.eprj3")
+    assert "cloud:" not in ps["target_ref"]
+
+    rn = run_native_route(
+        project_path=eprj3,
+        in_place=True,
+        context_path=ctx_path,
+        out_dir=out_dir,
+        cli=fake,  # type: ignore[arg-type]
+    )
+    assert rn["ok"] is True and rn["target_ref"].endswith("board_proj.eprj3")
+    assert "cloud:" not in rn["target_ref"]
+    assert len(opened_calls) == 4
+

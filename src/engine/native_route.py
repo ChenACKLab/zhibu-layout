@@ -14,12 +14,11 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.bridge.lceda_cli import LcedaCli, parse_project_ref, sanitize_cloud_project_slug
-from src.engine.exoskeleton import _check_mutation_target_policy, _resolve_active_alias
+from src.bridge.lceda_cli import LcedaCli
+from src.engine.exoskeleton import _check_mutation_target_policy, _resolve_active_alias, open_mutation_target
 from src.engine.impedance_calc import compute_impedance_plan
 from src.engine.power_calc import compute_power_net_plans
 from src.engine.topology_discovery import discover_diff_pairs
@@ -385,29 +384,19 @@ return {
             "log_tail": tail_logs,
         }
 
-    ref = parse_project_ref(resolved)
-    target_cloud_uuid: str | None = None
-    if ref.kind == "cloud" and ref.cloud_uuid:
-        if in_place:
-            cm = active_cli.open_cloud_project(ref.cloud_uuid, headless=headless)
-        else:
-            assert clone_name is not None
-            ts_slug = datetime.now(timezone.utc).strftime("%m%d%H%M%S")
-            cm = active_cli.open_cloud_project(
-                None,
-                headless=headless,
-                clone_from_uuid=ref.cloud_uuid,
-                friendly_name=clone_name,
-                project_name=f"{sanitize_cloud_project_slug(clone_name)}-{ts_slug}",
-                team_hint=cloud_team,
-                folder_uuid=cloud_folder,
-            )
-        with cm as cs:
-            target_cloud_uuid = cs.project_uuid
-            out = _exec_in_session(cs.session.session_id, f"cloud:{cs.project_uuid}")
-        target_ref = f"cloud:{target_cloud_uuid}"
-    else:
-        raise ValueError("`zhibu-layout route-native` currently targets `cloud:<uuid>` or `active` projects.")
+    with open_mutation_target(
+        active_cli,
+        resolved,
+        in_place=in_place,
+        clone_name=clone_name,
+        out_dir=out_dir,
+        default_copy_subdir="route_native_project",
+        cloud_team=cloud_team,
+        cloud_folder=cloud_folder,
+        headless=headless,
+    ) as opened:
+        out = _exec_in_session(opened.session_id, opened.target_ref)
+        target_ref = opened.target_ref
 
     out["target_ref"] = target_ref
     out["elapsed_sec"] = round(time.perf_counter() - t0, 3)

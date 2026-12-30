@@ -1,22 +1,25 @@
 ---
-description: Trigger when laying out, routing, or fixing DRC/ratlines on JLCEDA Pro / EasyEDA Pro (.eprj3) PCB projects using zhibu-layout.
+description: Trigger when laying out, routing, cleaning silkscreen, or fixing DRC/ratlines on JLCEDA Pro / EasyEDA Pro (.eprj3, .epro2, or Cloud ONLINE) PCB projects using zhibu-layout.
 globs:
   - "**/*.eprj3"
-  - "**/layout_plan*.json"
+  - "**/*.epro2"
+  - "**/edges*.json"
   - "**/engineering_profile*.yaml"
 alwaysApply: false
 ---
 
 # zhibu-layout Cursor Workflow Rule
 
-For any JLCEDA Pro / EasyEDA Pro (`.eprj3`) PCB layout, routing, or DRC task:
+For any JLCEDA Pro / EasyEDA Pro (`.eprj3`, `.epro2`, or `cloud:<uuid>`) PCB layout, routing, silkscreen, or DRC task:
 
-1. Read and follow `.agents/skills/zhibu-layout/SKILL.md` (canonical workflow) and its `references/plan-schema-guide.md` & `references/engineering-profile-guide.md`.
-2. Execute the deterministic atomic workflow via terminal:
-   - `zhibu-layout doctor`
-   - `zhibu-layout profile --show`
-   - `zhibu-layout prepare --project <board.eprj3> --out-dir <run_dir>`
-   - Author zero-coordinate `<run_dir>/layout_plan_iter1.json` (never include `x_mm`/`y_mm`)
-   - `zhibu-layout validate-plan --context ... --constraints ... --plan ...`
-   - `zhibu-layout build --project <board.eprj3> ... --client cursor --model <your-model> --out-dir <run_dir>/iter_1`
-3. Inspect both `eval_report.json` (`reopened_in_fresh_session=true`, `drc_error_count=0`, `unrouted_ratlines=0`) and `preview.png` before declaring PASS. Report every `L3_FALLBACK` notice honestly without fabricating datasheet pages.
+1. Read and follow `.agents/skills/zhibu-layout/SKILL.md` (and on-demand `references/jlceda-pitfalls.md`, `references/edges-schema.md`, `references/engineering-profile-guide.md`). Delegate connecting/CLI/session basics to official `easyeda-cli` skill.
+2. Execute the 7-command exoskeleton workflow via terminal:
+   - `zhibu-layout doctor`; `zhibu-layout profile --show`
+   - `zhibu-layout rules --project <ref> --out-dir <run_dir>` (read-only)
+   - `zhibu-layout place --project <ref> (--clone-name <n> | --in-place)` (kickoff only)
+   - `zhibu-layout route-pair --project <ref> --in-place --edges-json <edges.json>` (strict coupled pairs; `--tune-skew-mm` disabled)
+   - `zhibu-layout route-native --project <ref> --in-place` (safe `ULTRA_FAST` wrapper)
+   - `zhibu-layout pour-stitch --project <ref> --in-place` (EPAD/TVS/decoupling GND vias, power & GND pours w/ DRC rollback)
+   - `zhibu-layout silkscreen --project <ref> --in-place`
+   - `zhibu-layout audit --project <ref> --out-dir <run_dir>/audit_1` (read-only)
+3. Inspect `audit_report.md`, `actionable_fixes`, and `preview.png`; fix flagged items in-place via official `easyeda-cli` until `drc_error_count == 0` and `unrouted_ratlines == 0`. Report every `L3_FALLBACK` notice honestly without fabricating datasheet pages.

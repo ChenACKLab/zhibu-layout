@@ -1160,7 +1160,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "route-native",
         help="Safe wrapper around JLCEDA Pro ULTRA_FAST router (protects INNER_1=15 via use:'none', configurable viaCost/powerLayers)",
     )
-    p_rn.add_argument("--project", required=True, help="Target `cloud:<uuid>` or `active`")
+    p_rn.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `active`, `.epro2`, or `.eprj3`")
     p_rn.add_argument("--in-place", action="store_true", help="Route remaining nets in place on this working board")
     p_rn.add_argument("--clone-name", default=None, help="Clone into one named cloud copy before routing")
     p_rn.add_argument("--context", default=None, help="Optional cached board_context.json")
@@ -1185,7 +1185,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "pour-stitch",
         help="Deterministic EPAD 3x3 + TVS GND vias, decoupling GND vias, 1oz BOTTOM power pours & 4L GND pours with DRC rollback",
     )
-    p_ps.add_argument("--project", required=True, help="Target `cloud:<uuid>` or `active`")
+    p_ps.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `active`, `.epro2`, or `.eprj3`")
     p_ps.add_argument("--in-place", action="store_true", help="Modify this working board directly in place")
     p_ps.add_argument("--clone-name", default=None, help="Optional clone name (policy guard)")
     p_ps.add_argument("--context", default=None, help="Optional cached board_context.json")
@@ -1201,9 +1201,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_rp = sub.add_parser(
         "route-pair",
-        help="Strict coupled twin-rail diff-pair router + 45-deg skew tuner (zero silent single-ended fallback by default)",
+        help="Strict coupled twin-rail diff-pair router (zero silent single-ended fallback by default)",
     )
-    p_rp.add_argument("--project", required=True, help="Target `cloud:<uuid>` or `active`")
+    p_rp.add_argument("--project", required=True, help="Target `cloud:<uuid>`, `active`, `.epro2`, or `.eprj3`")
     p_rp.add_argument("--edges-json", required=True, help="JSON file describing caller-ordered edges/bridges")
     p_rp.add_argument("--in-place", action="store_true", help="Commit routed pairs directly onto this working board")
     p_rp.add_argument("--clone-name", default=None, help="Optional clone name (policy guard)")
@@ -1215,7 +1215,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rp.add_argument("--layers", default="1,2", help="Allowed copper layer IDs (default: 1,2 — never INNER_1)")
     p_rp.add_argument("--allow-fallback", action="store_false", dest="strict", default=True, help="Explicitly opt into single-ended A* fallback when coupled corridor is blocked")
     p_rp.add_argument("--no-crossover-via", action="store_false", dest="allow_crossover_via", default=True, help="Disallow 2-via polarity-swap underpass when P/N flip sides")
-    p_rp.add_argument("--tune-skew-mm", type=float, default=None, help="Optional target skew mm for 45-deg trombone tuning")
+    p_rp.add_argument("--tune-skew-mm", type=float, default=None, help="[DISABLED] Pending live primitive deletion; returns error to prevent overlapping double tracks")
     p_rp.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
     p_rp.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
@@ -1558,6 +1558,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif res.get("error"):
+            console.print(f"[bold red]FAIL route-pair[/bold red]: {res['error']}")
         else:
             style = "bold green" if res.get("ok") else "bold yellow"
             console.print(
