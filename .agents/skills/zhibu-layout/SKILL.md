@@ -10,7 +10,7 @@ description: Use when laying out, routing, tuning differential pairs, cleaning s
 **Official `easyeda-cli` (`lceda-pro` / `easyeda-pro`) is your primary hand; `zhibu-layout` is your deterministic hardware exoskeleton.**
 
 Do NOT treat PCB design as a monolithic black-box rerun loop. Instead, combine:
-1. **`zhibu-layout` 4 atomic commands** for everything LLMs and native DRC cannot guess reliably or compute accurately (`rules`, `place`, `silkscreen`, `audit`);
+1. **`zhibu-layout` atomic exoskeleton commands** for everything LLMs and native DRC cannot guess reliably or compute accurately (`rules`, `place`, `route-pair`, `route-native`, `pour-stitch`, `silkscreen`, `audit`);
 2. **Official `easyeda-cli`** for direct, in-place incremental canvas editing (moving 1–2 blocking components, routing/re-routing stubborn corridors, adding meandering/length-tuning segments, widening a power trunk, dropping local GND vias, and rebuilding pours) on the **SAME working project**.
 
 Use `zhibu-layout <subcommand>` from any workspace (or `.\.venv\Scripts\python.exe run_agent.py <subcommand>` inside this repository). On Windows PowerShell 5.1, chain commands with `;` rather than `&&`.
@@ -50,15 +50,17 @@ zhibu-layout place --project "<cloud:<uuid>>" --clone-name "<working-board-name>
 ```
 `place` writes ONLY collision-free, overhang-aware component poses (using true `.elib` Layer-48 footprints) and saves without touching routes or locking parts. If a board already has routed tracks, `place` refuses to overwrite them unless `--clear-routing` is explicitly passed.
 
-### Step 3 — Incremental Pure JLCEDA-Native Routing, Tuning & Local Component Tweaks via Official `easyeda-cli`
-Work directly in-place on the **same working project** using official `lceda-pro` / `easyeda-pro` CLI (`easyeda-cli` skill). Pass `--visible` on `place` / `silkscreen` / `audit` (or open a visible CLI window) whenever the user wants to watch live canvas updates.
+### Step 3 — Incremental Pure JLCEDA-Native Routing, Tuning & Local Component Tweaks (`route-pair` / `route-native` / `pour-stitch` + `easyeda-cli`)
+Work directly in-place on the **same working project**. Pass `--visible` whenever the user wants to watch live canvas updates.
 
-**Pure JLCEDA-Native 3-Stage Routing Order (FreeRouting is RETIRED — zero Java / `.dsn/.ses` round-trips!):**
-1. **High-Speed & Sensitive Skeleton First:** Route high-speed differential pairs (`USB 3.0/2.0`, `HDMI`, `PCIe`) **tightly coupled twin-rail** directly inside JLCEDA (via native `startAutoRouting` `pairClasses` or direct `pcb_PrimitiveLine` twin-rail routing) and length-match immediately while corridors are open; add crystal isolation + GND fence, main IC thermal pad GND via grid (`3×3` on large QFN EPADs), and DFN TVS center GND vias (`16/8 mil` / `0.40/0.20 mm`). Never send high-speed differential pairs to an external uncoupled router like FreeRouting.
-2. **IPC-2152 Power Arteries:** Route wide power trunks and 1oz local copper pours (prefer 0-SMD `BOTTOM` layer with stitching vias on single-sided dense 4L boards so `TOP` GND remains unbroken for SMD pads) strictly following `engineering_rules.md`.
-3. **Remaining Low-Speed Nets & Closure:** Run JLCEDA Pro's built-in `startAutoRouting` (`keepExisting: true`, `layers: [1, 2, 16]` — NEVER layer 15 `INNER_1`!) for remaining slow control/passive nets, move 1–2 blocking parts in-place if a corridor is congested, pour 4-layer `GND`, and close any stubborn ratlines directly in-place.
+**Keep engineering judgment with the model; delegate geometry plumbing to the atomic exoskeleton tools:**
+1. **High-Speed & Sensitive Skeleton First (`zhibu-layout route-pair`):** Author a caller-ordered `edges.json` choosing exact flow-through order, preferred layers, and bridges, then run `zhibu-layout route-pair --project <ref> --in-place --edges-json <edges.json> [--tune-skew-mm 0.08]`. **Default `strict=true` forbids silent single-ended fallback** — if a corridor is blocked, it reports `{reason, blocker}` with exact net and `(x, y)` mm so you decide whether to nudge a passive, change layer preference, swap order, or consciously pass `--allow-fallback`. Supports `5.0→2.5 mil` fine-grid corridors, same-net `layer:12` TH pad protection, `POLYGON` pad parsing, and symmetric 2-via crossover swaps when P/N reverse polarity.
+2. **Remaining Low-Speed Nets (`zhibu-layout route-native`):** Calls JLCEDA Pro's built-in `ULTRA_FAST` safely (`keepExisting: true`, masks `INNER_1 (15)` using **`{ id: 15, use: 'none' }`** — never `use: 'plane'` on `SIGNAL`-typed stackup layers!), raises `viaCost` (`38` signal / `26` power) to satisfy `C-009`, restricts power nets to `1oz` outer layers `[1, 2]` by default, and skips all diff pairs & GND. **Never enable `pairClasses` on dual-row Type-C / ESD flow-through boards** (v4.1.128 emits `PAIR FAIL ... same part` and degrades to uncoupled routing).
+3. **Thermal Vias, Power Pours & 4L GND Stitch (`zhibu-layout pour-stitch`):** Places main IC EPAD `3×3` / `2×2` thermal GND vias, TVS center GND vias, decoupling GND return vias (`≤1.65mm`), perimeter stitching vias, priority-0 `1oz BOTTOM` local copper pours for any power rail failing IPC-2152 (or routed on `0.5oz INNER_2`), and priority-1 4-layer solid `GND` pours. Auto-rolls back any newly added via that hits an invisible embedded NPTH hole in Live DRC!
 
 **Critical JLCEDA Pro v4.1.x API Pitfalls (Verified in Production):**
+- **`ULTRA_FAST` `INNER_1` isolation:** Always `{ id: 15, use: 'none' }`, never `use: 'plane'`.
+- **Footprint-embedded NPTH locating holes (`J1`/`J5` `HC-TYPE-C-24P-036B`):** B-row pads are `layer: 12` through-hole (never drop vias inside them), and embedded NPTH locating holes may be omitted from `getAllPinsByPrimitiveId` / `pcb_PrimitivePad.getAll()`. Pass `--npth-json` or rely on `pour-stitch` DRC rollback.
 - **`pcb_PrimitiveLine.delete(ids)` silent-abort trap:** If the `ids` array contains even **one** stale/auto-merged/teardrop-split ID, JLCEDA silently deletes **0 lines** without throwing an error. Always intersect `ids` against live `pcb_PrimitiveLine.getAll()` IDs first, and fall back to individual deletes if needed.
 - **4-layer dense boards (`TOP / INNER_1 / INNER_2 / BOTTOM`):** Keep `INNER_1` (Layer 15) 100% solid `GND` (**0 non-GND signal lines**). When `INNER_2` (Layer 16) borrows routing channels, pour `GND` on all 4 layers and route `+5V`/high-current rails as wide IPC-compliant trunks or local copper pours — never pour a full `+5V` inner plane on a signal-sliced `INNER_2` (causes disconnected copper islands).
 - **Auto-teardrop copper rebuild:** On boards with teardrops enabled, wait ~300ms after finishing all track/via edits and run `await eda.pcb_PrimitivePour.rebuildAllCopperRegions()` before `save()`, otherwise fresh-session DRC emits false `Copper Region(Filled) vs TearDrop` spacing errors.
@@ -90,6 +92,9 @@ zhibu-layout audit --project "<working-cloud-ref>" --out-dir "<run_dir>/audit_1"
 | `zhibu-layout profile [--show] [--init <path>]` | Read-only / Local | Inspect or initialize editable `engineering_profile.yaml` | `< 0.5s` |
 | `zhibu-layout rules (--project <p> \| --context <c>) --out-dir <d>` | **Read-only** | Zero-hallucination stackup impedance, IPC-2152 power, cap order, overhang & `L3_FALLBACK` book | `< 0.5s` cached / `~10s` cold |
 | `zhibu-layout place --project <p> (--in-place \| --clone-name <n>)` | Write (guarded) | Initial 0-collision placement only (no routing/pours/locks) | `~10s` |
-| `zhibu-layout silkscreen --project <p> (--in-place \| --clone-name <n>)` | Write (guarded) | 0-collision / 0-upside-down silkscreen cleanup on any routed board | `~10s` |
-| `zhibu-layout audit --project <p> --out-dir <d>` | **Read-only** | Single-session fresh DRC + 9-dimension surgical `actionable_fixes` + `preview.png` | `~12–18s` |
+| `zhibu-layout route-pair --project <p> --in-place --edges-json <f>` | Write (guarded) | Strict coupled twin-rail diff-pair router + 45° skew tuner (explicit blocker report) | `~5–20s` |
+| `zhibu-layout route-native --project <p> (--in-place \| --clone-name <n>)` | Write (guarded) | Safe JLCEDA `ULTRA_FAST` wrapper (`INNER_1` masked via `use:'none'`, outer `1oz` power, tunable `viaCost`) | `~20–40s` |
+| `zhibu-layout pour-stitch --project <p> --in-place` | Write (guarded) | EPAD `3×3` + TVS GND vias, decoupling return vias, `1oz BOTTOM` power pours, 4L `GND` pours w/ DRC rollback | `~10–15s` |
+| `zhibu-layout silkscreen --project <p> (--in-place \| --clone-name <n>)` | Write (guarded) | 0-collision / 0-upside-down / deduplicated silkscreen cleanup on any routed board | `~10s` |
+| `zhibu-layout audit --project <p> --out-dir <d>` | **Read-only** | Single-session fresh DRC + split-rate USB3/USB2 tight coupling + tiered caps + `actionable_fixes` + `preview.png` | `~15–30s` |
 | `zhibu-layout export --project <p> --out-dir <d>` | Read-only export | DRC=0-gated JLCPCB Gerber/BOM/CPL/STEP/iBOM/PDF package | `~15s` |

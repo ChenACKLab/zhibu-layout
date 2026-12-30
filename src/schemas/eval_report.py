@@ -89,6 +89,7 @@ class PhysicalEngineeringMetrics(BaseModel):
     silkscreen_checked_count: int = Field(default=0, ge=0)
     silkscreen_collision_count: int = Field(default=0, ge=0)
     silkscreen_upside_down_count: int = Field(default=0, ge=0)
+    silkscreen_duplicate_count: int = Field(default=0, ge=0)
     silkscreen_hidden_crowded_count: int = Field(default=0, ge=0)
     crystal_mcu_distance_mm: float | None = None
     crystal_underneath_wire_crossings: int | None = None
@@ -103,6 +104,11 @@ class PhysicalEngineeringMetrics(BaseModel):
     inner2_split_plane_risk: bool = False
     diff_pairs_total: int = Field(default=0, ge=0)
     diff_pairs_passed: int = Field(default=0, ge=0)
+    diff_pair_coupled_ratio_pct: float | None = None
+    diff_usb3_coupled_ratio_pct: float | None = None
+    diff_usb2_coupled_ratio_pct: float | None = None
+    diff_usb3_pair_count: int = Field(default=0, ge=0)
+    diff_usb2_pair_count: int = Field(default=0, ge=0)
     power_net_verifications: list[PowerNetVerification] = Field(default_factory=list)
 
 
@@ -171,12 +177,16 @@ class DiffPairMeasurement(BaseModel):
 
     pair_name: str
     protocol: str
+    speed_band: str = "OTHER"
     pos_net: str
     neg_net: str
     pos_length_mm: float | None = None
     neg_length_mm: float | None = None
     skew_mm: float | None = None
     limit_mm: float = Field(gt=0.0)
+    coupled_length_mm: float | None = None
+    coupled_ratio_pct: float | None = None
+    coupling_max_cc_mm: float | None = None
     passed: bool
     shorter_net: str | None = None
     suggested_tune_layer: str | None = None

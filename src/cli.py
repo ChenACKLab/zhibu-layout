@@ -40,6 +40,9 @@ from src.engine.exoskeleton import (
     run_silkscreen_only,
     run_standalone_audit,
 )
+from src.engine.coupled_router import run_route_pairs_cli
+from src.engine.native_route import run_native_route
+from src.engine.pour_stitch import run_pour_stitch
 from src.evaluator import FreshSessionEvaluator, render_eval_html, render_eval_markdown
 from src.knowledge import KnowledgeRetriever
 from src.paths import (
@@ -62,6 +65,9 @@ ATOMIC_SUBCOMMANDS = frozenset(
         "profile",
         "rules",
         "place",
+        "route-pair",
+        "route-native",
+        "pour-stitch",
         "silkscreen",
         "audit",
         "prepare",
@@ -1150,6 +1156,69 @@ def _build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
     p_aud.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
 
+    p_rn = sub.add_parser(
+        "route-native",
+        help="Safe wrapper around JLCEDA Pro ULTRA_FAST router (protects INNER_1=15 via use:'none', configurable viaCost/powerLayers)",
+    )
+    p_rn.add_argument("--project", required=True, help="Target `cloud:<uuid>` or `active`")
+    p_rn.add_argument("--in-place", action="store_true", help="Route remaining nets in place on this working board")
+    p_rn.add_argument("--clone-name", default=None, help="Clone into one named cloud copy before routing")
+    p_rn.add_argument("--context", default=None, help="Optional cached board_context.json")
+    p_rn.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
+    p_rn.add_argument("--out-dir", default=None, help="Optional directory to save route_native_report.json")
+    p_rn.add_argument("--layers", default=None, help="Comma-separated allowed copper layer IDs (e.g. 1,16,2)")
+    p_rn.add_argument("--power-layers", default=None, help="Comma-separated power layer IDs (default: 1,2 outer 1oz)")
+    p_rn.add_argument("--allow-inner1", action="store_false", dest="protect_inner1", default=True, help="Allow routing on INNER_1 (not recommended on 4L+)")
+    p_rn.add_argument("--skip-nets", default="", help="Comma-separated extra nets to skip/lock")
+    p_rn.add_argument("--no-skip-diff-pairs", action="store_false", dest="skip_diff_pairs", default=True, help="Do not auto-skip differential pairs")
+    p_rn.add_argument("--signal-width-mil", type=float, default=5.5, help="Default signal trace width in mil")
+    p_rn.add_argument("--signal-via-cost", type=int, default=38, help="Via cost for low-speed signals (higher => fewer vias)")
+    p_rn.add_argument("--power-via-cost", type=int, default=26, help="Via cost for power nets")
+    p_rn.add_argument("--rounds", type=int, default=4, help="ULTRA_FAST routing rounds")
+    p_rn.add_argument("--timeout-sec", type=int, default=180, help="Auto-route timeout in seconds")
+    p_rn.add_argument("--dry-run", action="store_true", help="Emit exact engineConfig JSON without running EDA")
+    p_rn.add_argument("--board-name", default=None, help="Optional board name for multi-board projects")
+    p_rn.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_rn.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_ps = sub.add_parser(
+        "pour-stitch",
+        help="Deterministic EPAD 3x3 + TVS GND vias, decoupling GND vias, 1oz BOTTOM power pours & 4L GND pours with DRC rollback",
+    )
+    p_ps.add_argument("--project", required=True, help="Target `cloud:<uuid>` or `active`")
+    p_ps.add_argument("--in-place", action="store_true", help="Modify this working board directly in place")
+    p_ps.add_argument("--clone-name", default=None, help="Optional clone name (policy guard)")
+    p_ps.add_argument("--context", default=None, help="Optional cached board_context.json")
+    p_ps.add_argument("--profile", default=None, help="Optional custom engineering_profile.yaml")
+    p_ps.add_argument("--npth-json", default=None, help="Optional JSON list of [x_mil, y_mil, r_mil] embedded NPTH keepouts")
+    p_ps.add_argument("--power-pour-nets", default="", help="Optional comma-separated nets for priority-0 1oz BOTTOM pours")
+    p_ps.add_argument("--no-epad-tvs", action="store_false", dest="add_epad_tvs", default=True, help="Skip EPAD/TVS GND via placement")
+    p_ps.add_argument("--no-stitch-grid", action="store_false", dest="add_stitch_grid", default=True, help="Skip perimeter/grid GND stitching vias")
+    p_ps.add_argument("--out-dir", default=None, help="Optional directory to save pour_stitch_report.json")
+    p_ps.add_argument("--board-name", default=None, help="Optional board name for multi-board projects")
+    p_ps.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_ps.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
+    p_rp = sub.add_parser(
+        "route-pair",
+        help="Strict coupled twin-rail diff-pair router + 45-deg skew tuner (zero silent single-ended fallback by default)",
+    )
+    p_rp.add_argument("--project", required=True, help="Target `cloud:<uuid>` or `active`")
+    p_rp.add_argument("--edges-json", required=True, help="JSON file describing caller-ordered edges/bridges")
+    p_rp.add_argument("--in-place", action="store_true", help="Commit routed pairs directly onto this working board")
+    p_rp.add_argument("--clone-name", default=None, help="Optional clone name (policy guard)")
+    p_rp.add_argument("--context", default=None, help="Optional cached board_context.json")
+    p_rp.add_argument("--npth-json", default=None, help="Optional JSON list of [x_mil, y_mil, r_mil] embedded NPTH keepouts")
+    p_rp.add_argument("--out-dir", default=None, help="Optional directory to save route_pair_report.json")
+    p_rp.add_argument("--width-mil", type=float, default=5.0, help="Differential trace width in mil")
+    p_rp.add_argument("--gap-mil", type=float, default=5.0, help="Differential edge-to-edge gap in mil")
+    p_rp.add_argument("--layers", default="1,2", help="Allowed copper layer IDs (default: 1,2 — never INNER_1)")
+    p_rp.add_argument("--allow-fallback", action="store_false", dest="strict", default=True, help="Explicitly opt into single-ended A* fallback when coupled corridor is blocked")
+    p_rp.add_argument("--no-crossover-via", action="store_false", dest="allow_crossover_via", default=True, help="Disallow 2-via polarity-swap underpass when P/N flip sides")
+    p_rp.add_argument("--tune-skew-mm", type=float, default=None, help="Optional target skew mm for 45-deg trombone tuning")
+    p_rp.add_argument("--visible", action="store_true", help="Show EDA window instead of headless mode")
+    p_rp.add_argument("--json", action="store_true", dest="as_json", help="Emit pure JSON output")
+
     p_prep = sub.add_parser("prepare", help="Parse .eprj3 / .epro2 / cloud:<uuid> + run 3-tier knowledge funnel -> compact summary")
     p_prep.add_argument("--project", required=True, help="Input .eprj3 path, .epro2 file, or cloud:<uuid>")
     p_prep.add_argument("--out-dir", required=True, help="Output directory for context, constraints, and prepare_summary")
@@ -1403,6 +1472,101 @@ def main(argv: list[str] | None = None) -> int:
             console.print(tbl)
             for fx in res["actionable_fixes"][:10]:
                 console.print(f"  [yellow][{fx['fix_id']}][{fx['severity']}][{fx['category']}][/yellow] {fx['root_cause']} -> {fx['suggested_action']}")
+        return int(res["exit_code"])
+
+    if args.command == "route-native":
+        res = run_native_route(
+            project_path=args.project,
+            in_place=args.in_place,
+            clone_name=args.clone_name,
+            context_path=args.context,
+            profile_path=args.profile,
+            out_dir=args.out_dir,
+            allowed_layers=[int(x) for x in args.layers.split(",") if x.strip()] if args.layers else None,
+            power_layers=[int(x) for x in args.power_layers.split(",") if x.strip()] if args.power_layers else None,
+            protect_inner1=args.protect_inner1,
+            skip_nets=[x.strip() for x in args.skip_nets.split(",") if x.strip()],
+            skip_diff_pairs=args.skip_diff_pairs,
+            signal_width_mil=args.signal_width_mil,
+            signal_via_cost=args.signal_via_cost,
+            power_via_cost=args.power_via_cost,
+            rounds=args.rounds,
+            timeout_sec=args.timeout_sec,
+            dry_run=args.dry_run,
+            board_name=args.board_name,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif not res.get("ok"):
+            console.print(f"[bold red]FAIL route-native[/bold red]: {res.get('error') or res.get('job_state')}")
+        elif res.get("dry_run"):
+            console.print(f"[bold cyan]route-native dry-run OK[/bold cyan] (layers={res['props']['engineConfig']['layers']})")
+        else:
+            sm = res.get("summary") or {}
+            console.print(
+                f"[bold green]zhibu-layout route-native[/bold green] -> {res['target_ref']} "
+                f"(state={res.get('job_state')}, lines={sm.get('lines')}, INNER_1={sm.get('inner1NonGnd')}, "
+                f"vias={sm.get('vias')}, ratlines={sm.get('ratlineTotal')}, drc={sm.get('nonNoConnDrc')}) in {res.get('elapsed_sec')}s"
+            )
+        return int(res["exit_code"])
+
+    if args.command == "pour-stitch":
+        res = run_pour_stitch(
+            project_path=args.project,
+            in_place=args.in_place,
+            clone_name=args.clone_name,
+            context_path=args.context,
+            profile_path=args.profile,
+            npth_json_path=args.npth_json,
+            power_pour_nets=[x.strip() for x in args.power_pour_nets.split(",") if x.strip()] or None,
+            add_epad_tvs=args.add_epad_tvs,
+            add_stitch_grid=args.add_stitch_grid,
+            out_dir=args.out_dir,
+            board_name=args.board_name,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif not res.get("ok"):
+            console.print(f"[bold red]FAIL pour-stitch[/bold red]: {res.get('error') or res.get('result')}")
+        else:
+            rs = res.get("result") or {}
+            console.print(
+                f"[bold green]zhibu-layout pour-stitch[/bold green] -> {res['target_ref']} "
+                f"(stats={res['stats']}, pours={rs.get('pours')}, rolled_back={len(rs.get('rolledBackVias') or [])}, "
+                f"ratlines={rs.get('ratlines')}, drc={rs.get('nonNoConnDrc')}) in {res['elapsed_sec']}s"
+            )
+        return int(res["exit_code"])
+
+    if args.command == "route-pair":
+        res = run_route_pairs_cli(
+            project_path=args.project,
+            edges_json_path=args.edges_json,
+            in_place=args.in_place,
+            clone_name=args.clone_name,
+            context_path=args.context,
+            npth_json_path=args.npth_json,
+            out_dir=args.out_dir,
+            width_mil=args.width_mil,
+            gap_mil=args.gap_mil,
+            allowed_layers=tuple(int(x) for x in args.layers.split(",") if x.strip()),
+            strict=args.strict,
+            allow_crossover_via=args.allow_crossover_via,
+            tune_skew_mm=args.tune_skew_mm,
+            headless=not args.visible,
+        )
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            style = "bold green" if res.get("ok") else "bold yellow"
+            console.print(
+                f"[{style}]zhibu-layout route-pair[/{style}] -> {res.get('target_ref')} "
+                f"(coupled={res.get('coupled_count')}/{res.get('total_edges')}, blocked={res.get('blocked_count')}, "
+                f"segs={res.get('added_segs')}, vias={res.get('added_vias')}) in {res.get('elapsed_sec')}s"
+            )
+            for b in res.get("blocked") or []:
+                console.print(f"  [red]BLOCKED {b['name']}[/red]: {b.get('reason')} blocker={b.get('blocker')}")
         return int(res["exit_code"])
 
     if args.command == "prepare":

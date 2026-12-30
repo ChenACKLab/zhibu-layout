@@ -126,6 +126,9 @@ def render_eval_markdown(report: EvalReport) -> str:
             lines.append(
                 f"| 丝印倒置数（非规范朝向） | **`{eng.silkscreen_upside_down_count}`** | `0`（严格正向可读） | {'✅' if eng.silkscreen_upside_down_count == 0 else '❌'} |"
             )
+            lines.append(
+                f"| 丝印重复功能字（同文 ≤10mm） | **`{eng.silkscreen_duplicate_count}`** | `0`（无重复 `PWR`/`HOST` 等文字） | {'✅' if eng.silkscreen_duplicate_count == 0 else '❌'} |"
+            )
         else:
             lines.append("| 丝印物理核验 | `N/A（未采集丝印图元）` | `0 碰撞 / 0 倒置` | — |")
 
@@ -170,6 +173,19 @@ def render_eval_markdown(report: EvalReport) -> str:
             lines.append(
                 f"| 差分对等长达标率 | **`{eng.diff_pairs_passed} / {eng.diff_pairs_total}`**（最差 `{m.diff_pair_max_skew_mm} mm`） | 全部满足协议上限 | {'✅' if dp_ok else '❌'} |"
             )
+            if eng.diff_usb3_coupled_ratio_pct is not None:
+                u3_ok = eng.diff_usb3_coupled_ratio_pct >= 65.0
+                lines.append(
+                    f"| USB3 高速差分紧耦合率（`{eng.diff_usb3_pair_count}` 对） | **`{eng.diff_usb3_coupled_ratio_pct:.1f}%`** | `≥ 65.0%`（同层平行 `≤ w+gap+2.5mil`） | {'✅' if u3_ok else '❌'} |"
+                )
+            if eng.diff_usb2_coupled_ratio_pct is not None:
+                lines.append(
+                    f"| USB2 低速差分紧耦合率（`{eng.diff_usb2_pair_count}` 对） | **`{eng.diff_usb2_coupled_ratio_pct:.1f}%`** | 参考指标（同层平行 `≤ w+gap+2.5mil`） | — |"
+                )
+            if eng.diff_pair_coupled_ratio_pct is not None and (eng.diff_usb3_coupled_ratio_pct is None or eng.diff_usb2_coupled_ratio_pct is None):
+                lines.append(
+                    f"| 差分总紧耦合率（全速率加权） | **`{eng.diff_pair_coupled_ratio_pct:.1f}%`** | 同层平行 `≤ w+gap+2.5mil` | — |"
+                )
 
         if eng.crystal_underneath_wire_crossings is not None:
             xtal_ok = eng.crystal_underneath_wire_crossings == 0
@@ -183,14 +199,15 @@ def render_eval_markdown(report: EvalReport) -> str:
         lines.extend([
             "## 五、逐对差分等长实测明细",
             "",
-            "| 差分对 | 协议 | P 线长 (mm) | N 线长 (mm) | 实测差 (mm) | 上限 (mm) | 判定 | 建议调线位置 |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+            "| 差分对 | 协议 / 速率档 | P 线长 (mm) | N 线长 (mm) | 实测差 (mm) | 上限 (mm) | 紧耦合率 | 判定 | 建议调线位置 |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
         ])
         for dm in report.diff_pair_measurements:
             icon = "✅" if dm.passed else "❌"
             p_s = f"{dm.pos_length_mm:.3f}" if dm.pos_length_mm is not None else "N/A"
             n_s = f"{dm.neg_length_mm:.3f}" if dm.neg_length_mm is not None else "N/A"
             sk_s = f"{dm.skew_mm:.3f}" if dm.skew_mm is not None else "N/A"
+            cpl_s = f"{dm.coupled_ratio_pct:.1f}%" if dm.coupled_ratio_pct is not None else "N/A"
             hint = "—"
             if not dm.passed and dm.shorter_net:
                 if dm.suggested_tune_segment_mm:
@@ -199,7 +216,7 @@ def render_eval_markdown(report: EvalReport) -> str:
                 else:
                     hint = f"补长 `{dm.shorter_net}`"
             lines.append(
-                f"| `{_md_cell(dm.pair_name)}` | `{_md_cell(dm.protocol)}` | `{p_s}` | `{n_s}` | **`{sk_s}`** | `{dm.limit_mm:.3f}` | {icon} | {hint} |"
+                f"| `{_md_cell(dm.pair_name)}` | `{_md_cell(dm.protocol)}/{_md_cell(dm.speed_band)}` | `{p_s}` | `{n_s}` | **`{sk_s}`** | `{dm.limit_mm:.3f}` | `{cpl_s}` | {icon} | {hint} |"
             )
         lines.append("")
 

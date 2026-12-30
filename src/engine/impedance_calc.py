@@ -17,6 +17,7 @@ from src.schemas.engineering_profile import EngineeringProfile
 
 StackupPreset = Literal["jlc_4l_7628", "jlc_4l_3313", "jlc_2l_16"]
 DiffProtocol = Literal["USB_90", "HS_100", "BUS_120", "GENERIC_90"]
+DiffSpeedBand = Literal["USB3_HS", "USB2_LS", "HS_OTHER", "BUS_LS"]
 
 # Factory-verified JLCPCB reference geometries (1 oz outer copper, Er ≈ 4.1-4.5, soldermask covered):
 #   - JLC04161H-7628 (4L 1.6mm, 0.21mm prepreg): 90Ω diff ≈ 5.0/5.0 mil (or 5.2/5.0), 100Ω diff ≈ 4.3/5.5 mil
@@ -115,6 +116,21 @@ def classify_diff_pair_protocol(pair_name: str, pos_net: str, neg_net: str) -> D
     if any(k in text for k in ("USB", "SSTX", "SSRX", "TC_TX", "TC_RX", "UP_TC", "UP_SS", "D+", "D-", "_DP", "_DM")) or re.search(r"P\d+_(SS|USB)", text):
         return "USB_90"
     return "GENERIC_90"
+
+
+def classify_diff_pair_speed_band(pair_name: str, pos_net: str, neg_net: str) -> DiffSpeedBand:
+    """Split differential pairs by data-rate band so USB3 SuperSpeed coupling is never masked by USB2."""
+    proto = classify_diff_pair_protocol(pair_name, pos_net, neg_net)
+    if proto == "BUS_120":
+        return "BUS_LS"
+    if proto == "HS_100":
+        return "HS_OTHER"
+    if proto == "USB_90":
+        text = f"{pair_name} {pos_net} {neg_net}".upper()
+        if re.search(r"(SSTX|SSRX|TC_TX|TC_RX|UP_TC_(TX|RX)|UP_SS|P\d+_SS|USB3|SUPERSPEED)", text):
+            return "USB3_HS"
+        return "USB2_LS"
+    return "HS_OTHER"
 
 
 def compute_impedance_plan(

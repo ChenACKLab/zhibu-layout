@@ -58,6 +58,71 @@ from src.paths import get_bridge_script_path
 EVAL_SCRIPT = get_bridge_script_path("evaluate_board.js")
 
 
+_BULK_CAP_MIN_FARADS = 9.5e-6  # float-safe >= 10uF (parse_capacitance_farads('10uF') == 9.999999999999999e-6)
+_HF_CAP_MAX_FARADS = 1.05e-6    # float-safe <= 1uF
+_BULK_CAP_MAX_DISTANCE_MM = 14.0
+_DUP_FUNC_LABEL_DIST_MM = 10.0
+
+
+def _is_bulk_cap(cap_ctx: Any) -> bool:
+    if cap_ctx is None:
+        return False
+    cap_f = parse_capacitance_farads(f"{getattr(cap_ctx, 'value', None) or ''} {getattr(cap_ctx, 'name', '')}")
+    return cap_f is not None and cap_f >= _BULK_CAP_MIN_FARADS
+
+
+def _split_decoupling_cap_distances(
+    dec_targets: list[tuple[str, str, str, list[str], float]],
+    persisted_by_des: dict[str, dict[str, Any]],
+    ctx_by_des: dict[str, Any],
+    *,
+    cap_filter: Any = None,
+) -> tuple[list[float], list[float]]:
+    """Return `(hf_small_dists_mm, bulk_dists_mm)` so 10uF-100uF bulk caps are never judged under 100nF ceramic limits."""
+    hf_dists: list[float] = []
+    bulk_dists: list[float] = []
+    for cap_des, ic_des, pnet, pnums, _md in dec_targets:
+        if cap_filter is not None and not cap_filter(cap_des, ic_des):
+            continue
+        cap_c = persisted_by_des.get(cap_des)
+        ic_c = persisted_by_des.get(ic_des)
+        if not cap_c or not ic_c:
+            continue
+        d = _measure_decoupling_distance_mm(cap_c, ic_c, pnet, pnums)
+        if d is None:
+            continue
+        if _is_bulk_cap(ctx_by_des.get(cap_des)):
+            bulk_dists.append(d)
+        else:
+            hf_dists.append(d)
+    return (hf_dists, bulk_dists)
+
+
+def _format_tiered_cap_check(
+    hf_dists: list[float],
+    bulk_dists: list[float],
+    hf_thresh: float,
+    bulk_thresh: float = _BULK_CAP_MAX_DISTANCE_MM,
+    *,
+    hf_label: str = "高频小容(≤1uF)",
+    bulk_label: str = "储能大容(≥10uF)",
+) -> tuple[bool, float | None, float, str]:
+    max_hf = max(hf_dists) if hf_dists else None
+    max_bulk = max(bulk_dists) if bulk_dists else None
+    if max_hf is None and max_bulk is None:
+        return (False, None, hf_thresh, "未匹配到对应去耦配对")
+    hf_ok = (max_hf is None) or (max_hf <= hf_thresh)
+    bulk_ok = (max_bulk is None) or (max_bulk <= bulk_thresh)
+    parts: list[str] = []
+    if max_hf is not None:
+        parts.append(f"{hf_label}最大={max_hf}mm(≤{hf_thresh}mm)")
+    if max_bulk is not None:
+        parts.append(f"{bulk_label}最大={max_bulk}mm(≤{bulk_thresh}mm)")
+    if max_hf is not None:
+        return (hf_ok and bulk_ok, max_hf, hf_thresh, "; ".join(parts))
+    return (bulk_ok, max_bulk, bulk_thresh, "; ".join(parts))
+
+
 def _measure_decoupling_distance_mm(
     cap_comp: dict[str, Any],
     ic_comp: dict[str, Any],
@@ -225,6 +290,7 @@ def _compute_physical_engineering_metrics(
     silk_checked = 0
     silk_collisions = 0
     silk_upside_down = 0
+    silk_duplicates = 0
 
     if raw_silks:
         pad_polys_by_silk: dict[int, list[tuple[str, Polygon]]] = {3: [], 4: []}
@@ -327,6 +393,36 @@ def _compute_physical_engineering_metrics(
                     }
                 )
             checked_boxes_by_layer[layer_id].append((txt, tb_inner))
+
+        # Detect duplicate identical functional silkscreen strings (e.g. multiple "PWR" near the same LED)
+        seen_strings_by_key: dict[tuple[int, str], list[tuple[float, float]]] = {}
+        for s in raw_silks:
+            if s.get("visible") is False or s.get("kind") != "string":
+                continue
+            layer_id = int(s.get("layer", 3))
+            if layer_id not in (3, 4):
+                continue
+            txt = str(s.get("text") or "").strip()
+            if not txt:
+                continue
+            txt_u = txt.upper()
+            sx, sy = point_mil_to_mm(s.get("x", 0.0), s.get("y", 0.0))
+            key = (layer_id, txt_u)
+            prev_pts = seen_strings_by_key.get(key) or []
+            dup_hit = any(math.hypot(sx - px, sy - py) <= _DUP_FUNC_LABEL_DIST_MM for px, py in prev_pts)
+            if dup_hit:
+                silk_duplicates += 1
+                silk_issues.append(
+                    {
+                        "label": txt,
+                        "layer": layer_id_to_name(layer_id),
+                        "pos_mm": (sx, sy),
+                        "issue": "DUPLICATE",
+                        "detail": f"重复文字 `{txt}`（距同文 ≤{_DUP_FUNC_LABEL_DIST_MM:.0f}mm）",
+                    }
+                )
+            else:
+                seen_strings_by_key.setdefault(key, []).append((sx, sy))
 
     # 3. Crystal physical geometric audit (MCU distance, adjacent-layer underneath wire crossings, GND via fence)
     crystal_des_list = [c.designator for c in context.components if c.category_hint == "CRYSTAL"]
@@ -664,7 +760,7 @@ def _compute_physical_engineering_metrics(
         clay = int(cap_raw.get("layer", 1))
         caps_by_rail.setdefault((ic_des, pnet), []).append((cap_des, cap_f, d_mm, cpos, clay))
         # Flag clearly excessive decoupling distance (> max(6.5mm, plan_limit + 2.0mm)) for HF small caps
-        if cap_f is not None and cap_f <= 1.0e-6 and d_mm > max(6.5, max_d_lim + 2.0):
+        if cap_f is not None and cap_f <= _HF_CAP_MAX_FARADS and d_mm > max(6.5, max_d_lim + 2.0):
             decoupling_fixes.append(
                 ActionableFix(
                     fix_id="",
@@ -723,6 +819,7 @@ def _compute_physical_engineering_metrics(
         silkscreen_checked_count=silk_checked,
         silkscreen_collision_count=silk_collisions,
         silkscreen_upside_down_count=silk_upside_down,
+        silkscreen_duplicate_count=silk_duplicates,
         silkscreen_hidden_crowded_count=silk_hidden_cnt,
         crystal_mcu_distance_mm=crystal_mcu_dist,
         crystal_underneath_wire_crossings=crystal_crossings,
@@ -848,6 +945,32 @@ def build_eval_report_from_raw(
     eng_metrics.diff_pairs_total = len(diff_measurements)
     eng_metrics.diff_pairs_passed = sum(1 for dm in diff_measurements if dm.passed)
 
+    def _weighted_coupled_pct(subset: list[Any]) -> float | None:
+        num = 0.0
+        den = 0.0
+        for dm in subset:
+            if dm.coupled_length_mm is None or dm.coupled_ratio_pct is None:
+                continue
+            avg_len = 0.0
+            if dm.pos_length_mm is not None and dm.neg_length_mm is not None:
+                avg_len = 0.5 * (dm.pos_length_mm + dm.neg_length_mm)
+            elif dm.pos_length_mm is not None:
+                avg_len = dm.pos_length_mm
+            elif dm.neg_length_mm is not None:
+                avg_len = dm.neg_length_mm
+            if avg_len > 1e-4:
+                num += dm.coupled_length_mm
+                den += avg_len
+        return round(min(100.0, num / den * 100.0), 1) if den > 1e-4 else None
+
+    usb3_dms = [dm for dm in diff_measurements if dm.speed_band == "USB3_HS"]
+    usb2_dms = [dm for dm in diff_measurements if dm.speed_band == "USB2_LS"]
+    eng_metrics.diff_pair_coupled_ratio_pct = _weighted_coupled_pct(diff_measurements)
+    eng_metrics.diff_usb3_coupled_ratio_pct = _weighted_coupled_pct(usb3_dms)
+    eng_metrics.diff_usb2_coupled_ratio_pct = _weighted_coupled_pct(usb2_dms)
+    eng_metrics.diff_usb3_pair_count = len(usb3_dms)
+    eng_metrics.diff_usb2_pair_count = len(usb2_dms)
+
     power_verif_by_net = {pv.net_name: pv for pv in eng_metrics.power_net_verifications}
     has_pours_data = "pours" in raw
     has_vias_data = "vias" in raw
@@ -895,26 +1018,28 @@ def build_eval_report_from_raw(
     for c in (constraints.constraints if constraints is not None else []):
         if c.category == "DECOUPLING":
             thresh = float(c.params.get("max_distance_mm", 4.5))
-            relevant_dists: list[float] = []
-            for cap_des, ic_des, pnet, pnums, _md in dec_targets:
-                if not c.targets.designators or cap_des in c.targets.designators or ic_des in c.targets.designators:
-                    cap_c = persisted_by_des.get(cap_des)
-                    ic_c = persisted_by_des.get(ic_des)
-                    if cap_c and ic_c:
-                        d = _measure_decoupling_distance_mm(cap_c, ic_c, pnet, pnums)
-                        if d is not None:
-                            relevant_dists.append(d)
-            max_d = max(relevant_dists) if relevant_dists else None
             eff_thresh = round(thresh + 2.0, 2)
-            passed = max_d is not None and max_d <= eff_thresh
+            hf_dists, bulk_dists = _split_decoupling_cap_distances(
+                dec_targets,
+                persisted_by_des,
+                ctx_by_des,
+                cap_filter=(
+                    lambda cap_d, ic_d, t_des=c.targets.designators: (
+                        not t_des or cap_d in t_des or ic_d in t_des
+                    )
+                ),
+            )
+            passed, measured_v, rep_thresh, detail = _format_tiered_cap_check(
+                hf_dists, bulk_dists, eff_thresh, _BULK_CAP_MAX_DISTANCE_MM
+            )
             checks.append(
                 ConstraintCheckResult(
                     constraint_id=c.constraint_id,
                     source_level=c.source_level,
                     passed=passed,
-                    measured_value=max_d,
-                    threshold_value=eff_thresh,
-                    detail=f"实测最大去耦焊盘距={max_d} mm (阈值 ≤ {eff_thresh} mm)" if max_d is not None else "未匹配到对应去耦配对",
+                    measured_value=measured_v,
+                    threshold_value=rep_thresh,
+                    detail=detail,
                 )
             )
         elif c.category == "EDGE_CONNECTOR":
@@ -1058,28 +1183,39 @@ def build_eval_report_from_raw(
         elif c.category == "THERMAL_POWER_LOOP":
             filter_thr = round(float(c.params.get("max_filter_cap_distance_mm", c.params.get("max_distance_mm", 5.5))) + 2.5, 2)
             ic_targets = set(c.targets.designators)
-            pwr_dists: list[float] = []
-            for cap_des, ic_des, pnet, pnums, _md in dec_targets:
-                if not ic_targets or ic_des in ic_targets or cap_des in ic_targets:
-                    cap_c = persisted_by_des.get(cap_des)
-                    ic_c = persisted_by_des.get(ic_des)
-                    if cap_c and ic_c:
-                        d = _measure_decoupling_distance_mm(cap_c, ic_c, pnet, pnums)
-                        if d is not None:
-                            pwr_dists.append(d)
+            hf_pwr_dists, bulk_pwr_dists = _split_decoupling_cap_distances(
+                dec_targets,
+                persisted_by_des,
+                ctx_by_des,
+                cap_filter=(
+                    lambda cap_d, ic_d, t_set=ic_targets: (
+                        not t_set or ic_d in t_set or cap_d in t_set
+                    )
+                ),
+            )
             target_nets = c.targets.nets or list(power_verif_by_net.keys())
             rel_pvs = [power_verif_by_net[n] for n in target_nets if n in power_verif_by_net]
             amp_all_ok = all(pv.ampacity_passed for pv in rel_pvs) if rel_pvs else True
-            max_cap_d = max(pwr_dists) if pwr_dists else None
-            cap_ok = (max_cap_d is None) or (max_cap_d <= filter_thr)
+            has_any_cap = bool(hf_pwr_dists or bulk_pwr_dists)
+            if has_any_cap:
+                cap_ok, meas_cap, thr_cap, cap_detail = _format_tiered_cap_check(
+                    hf_pwr_dists,
+                    bulk_pwr_dists,
+                    filter_thr,
+                    _BULK_CAP_MAX_DISTANCE_MM,
+                    hf_label="高频滤波(≤1uF)",
+                    bulk_label="储能大容(≥10uF)",
+                )
+            else:
+                cap_ok, meas_cap, thr_cap, cap_detail = (True, None, filter_thr, "")
             passed = cap_ok and amp_all_ok
             pwr_summary = "; ".join(
                 f"{pv.net_name}({'铜皮' if (pv.has_local_power_pour or pv.has_inner_power_plane) else (f'{pv.measured_max_width_mm:.3f}mm' if pv.measured_max_width_mm is not None else '无走线')}/IPC≥{pv.ipc_min_width_mm:.2f}mm)"
                 for pv in rel_pvs
             )
             detail_parts = []
-            if max_cap_d is not None:
-                detail_parts.append(f"稳压滤波电容最大距={max_cap_d}mm (≤{filter_thr}mm)")
+            if cap_detail:
+                detail_parts.append(cap_detail)
             if pwr_summary:
                 detail_parts.append(pwr_summary)
             checks.append(
@@ -1087,8 +1223,8 @@ def build_eval_report_from_raw(
                     constraint_id=c.constraint_id,
                     source_level=c.source_level,
                     passed=passed,
-                    measured_value=max_cap_d if max_cap_d is not None else amp_all_ok,
-                    threshold_value=filter_thr if max_cap_d is not None else True,
+                    measured_value=meas_cap if meas_cap is not None else amp_all_ok,
+                    threshold_value=thr_cap if meas_cap is not None else True,
                     detail="；".join(detail_parts) or "电源载流物理核验通过",
                 )
             )
@@ -1320,6 +1456,9 @@ def build_eval_report_from_raw(
         if eng_metrics.silkscreen_upside_down_count > 0:
             physical_dfm_pass = False
             blocking_reasons.append(f"丝印存在 {eng_metrics.silkscreen_upside_down_count} 处倒置文字")
+        if eng_metrics.silkscreen_duplicate_count > 0:
+            physical_dfm_pass = False
+            blocking_reasons.append(f"丝印存在 {eng_metrics.silkscreen_duplicate_count} 处重复功能文字")
     failed_power = [pv for pv in eng_metrics.power_net_verifications if not pv.ampacity_passed]
     if failed_power:
         physical_dfm_pass = False

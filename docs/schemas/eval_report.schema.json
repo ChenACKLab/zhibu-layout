@@ -245,6 +245,11 @@
           "title": "Protocol",
           "type": "string"
         },
+        "speed_band": {
+          "default": "OTHER",
+          "title": "Speed Band",
+          "type": "string"
+        },
         "pos_net": {
           "title": "Pos Net",
           "type": "string"
@@ -293,6 +298,42 @@
           "exclusiveMinimum": 0.0,
           "title": "Limit Mm",
           "type": "number"
+        },
+        "coupled_length_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Coupled Length Mm"
+        },
+        "coupled_ratio_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Coupled Ratio Pct"
+        },
+        "coupling_max_cc_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Coupling Max Cc Mm"
         },
         "passed": {
           "title": "Passed",
@@ -634,6 +675,12 @@
           "title": "Silkscreen Upside Down Count",
           "type": "integer"
         },
+        "silkscreen_duplicate_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Silkscreen Duplicate Count",
+          "type": "integer"
+        },
         "silkscreen_hidden_crowded_count": {
           "default": 0,
           "minimum": 0,
@@ -759,6 +806,54 @@
           "default": 0,
           "minimum": 0,
           "title": "Diff Pairs Passed",
+          "type": "integer"
+        },
+        "diff_pair_coupled_ratio_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diff Pair Coupled Ratio Pct"
+        },
+        "diff_usb3_coupled_ratio_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diff Usb3 Coupled Ratio Pct"
+        },
+        "diff_usb2_coupled_ratio_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diff Usb2 Coupled Ratio Pct"
+        },
+        "diff_usb3_pair_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Diff Usb3 Pair Count",
+          "type": "integer"
+        },
+        "diff_usb2_pair_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Diff Usb2 Pair Count",
           "type": "integer"
         },
         "power_net_verifications": {

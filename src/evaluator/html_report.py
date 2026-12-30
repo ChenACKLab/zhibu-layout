@@ -185,6 +185,7 @@ def render_eval_html(
             p_s = f"{dm.pos_length_mm:.3f}" if dm.pos_length_mm is not None else "N/A"
             n_s = f"{dm.neg_length_mm:.3f}" if dm.neg_length_mm is not None else "N/A"
             sk_s = f"{dm.skew_mm:.3f}" if dm.skew_mm is not None else "N/A"
+            cpl_s = f"{dm.coupled_ratio_pct:.1f}%" if dm.coupled_ratio_pct is not None else "N/A"
             hint = (
                 f"{dm.shorter_net} @ {dm.suggested_tune_layer} {dm.suggested_tune_segment_mm[0]}→{dm.suggested_tune_segment_mm[1]}"
                 if (not dm.passed and dm.shorter_net and dm.suggested_tune_segment_mm)
@@ -193,19 +194,20 @@ def render_eval_html(
             dp_rows.append(
                 "<tr>"
                 f"<td><code>{_esc(dm.pair_name)}</code></td>"
-                f"<td><code>{_esc(dm.protocol)}</code></td>"
+                f"<td><code>{_esc(dm.protocol)}/{_esc(dm.speed_band)}</code></td>"
                 f"<td>{p_s} mm</td>"
                 f"<td>{n_s} mm</td>"
                 f"<td><strong>{sk_s} mm</strong></td>"
                 f"<td>≤ {dm.limit_mm:.3f} mm</td>"
+                f"<td>{cpl_s}</td>"
                 f"<td>{st}</td>"
                 f"<td><code>{_esc(hint)}</code></td>"
                 "</tr>"
             )
         diff_block = (
-            '<section class="card"><h2>逐对差分等长实测明细</h2>'
+            '<section class="card"><h2>逐对差分等长与紧耦合实测明细</h2>'
             '<div class="table-wrap"><table><thead><tr>'
-            "<th>差分对</th><th>协议</th><th>P 线长</th><th>N 线长</th><th>实测差</th><th>上限</th><th>判定</th><th>建议调线段</th>"
+            "<th>差分对</th><th>协议 / 速率档</th><th>P 线长</th><th>N 线长</th><th>实测差</th><th>上限</th><th>紧耦合率</th><th>判定</th><th>建议调线段</th>"
             f"</tr></thead><tbody>{''.join(dp_rows)}</tbody></table></div></section>"
         )
 
@@ -322,9 +324,9 @@ def render_eval_html(
         <div class="sub">{m.total_trace_length_mm:.1f} mm · {m.via_count} vias</div>
       </div>
       <div class="kpi">
-        <div class="label">丝印碰撞 / 倒置</div>
-        <div class="val {'ok' if silk_ok else 'fail'}">{_esc(silk_val)}</div>
-        <div class="sub">倒置 {eng.silkscreen_upside_down_count if eng else 0}</div>
+        <div class="label">丝印碰撞 / 倒置 / 重复</div>
+        <div class="val {'ok' if (silk_ok and (eng.silkscreen_duplicate_count if eng else 0) == 0) else 'fail'}">{_esc(silk_val)}</div>
+        <div class="sub">倒置 {eng.silkscreen_upside_down_count if eng else 0} · 重复 {eng.silkscreen_duplicate_count if eng else 0}</div>
       </div>
       <div class="kpi">
         <div class="label">引擎耗时 / 模型</div>
@@ -348,6 +350,7 @@ def render_eval_html(
               <tr><th>去耦电容 GND 回流过孔</th><td>{_esc(dec_via_val)}</td></tr>
               <tr><th>去耦焊盘平均距离</th><td>{f'{m.avg_decoupling_distance_mm:.3f} mm' if m.avg_decoupling_distance_mm is not None else 'N/A'}</td></tr>
               <tr><th>差分对最大等长差</th><td>{f'{m.diff_pair_max_skew_mm:.3f} mm' if m.diff_pair_max_skew_mm is not None else 'N/A'}</td></tr>
+              <tr><th>USB3 / USB2 紧耦合率</th><td>{f'{eng.diff_usb3_coupled_ratio_pct:.1f}% ({eng.diff_usb3_pair_count}对)' if (eng and eng.diff_usb3_coupled_ratio_pct is not None) else 'N/A'} / {f'{eng.diff_usb2_coupled_ratio_pct:.1f}% ({eng.diff_usb2_pair_count}对)' if (eng and eng.diff_usb2_coupled_ratio_pct is not None) else 'N/A'}</td></tr>
               <tr><th>晶振隔离与护栏</th><td>{_esc(xtal_val)}</td></tr>
               <tr><th>顶/底贴片分布</th><td>TOP={m.side_distribution.top_smd_count}, BOT={m.side_distribution.bottom_smd_count}, THT={m.side_distribution.tht_count} ({m.side_distribution.primary_side_smd_ratio*100:.1f}%)</td></tr>
             </tbody>

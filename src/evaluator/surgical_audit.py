@@ -15,7 +15,11 @@ from typing import Any
 from shapely.geometry import LineString, Point
 
 from src.bridge.units import mil_to_mm, point_mil_to_mm
-from src.engine.impedance_calc import classify_diff_pair_protocol, compute_impedance_plan
+from src.engine.impedance_calc import (
+    classify_diff_pair_protocol,
+    classify_diff_pair_speed_band,
+    compute_impedance_plan,
+)
 from src.engine.power_calc import compute_ipc_trace_width_mm
 from src.engine.topology_discovery import discover_diff_pairs, legalized_from_live_board
 from src.schemas.board_context import BoardContext
@@ -98,19 +102,85 @@ def _parsed_lines_mm(raw_lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _measure_pair_tight_coupling(
+    p_segs: list[dict[str, Any]],
+    n_segs: list[dict[str, Any]],
+    max_cc_mm: float,
+    *,
+    sample_step_mm: float = 0.15,
+    min_abs_cos: float = 0.96,
+) -> tuple[float, float] | None:
+    """Measure same-layer parallel tight-coupling length and percentage symmetrically across P and N."""
+    if not p_segs or not n_segs:
+        return None
+
+    def _by_layer(segs: list[dict[str, Any]]) -> dict[int, list[tuple[float, float, float, float, float, float, float]]]:
+        out: dict[int, list[tuple[float, float, float, float, float, float, float]]] = {}
+        for s in segs:
+            x1, y1 = s["p1"]
+            x2, y2 = s["p2"]
+            length = s["len_mm"]
+            if length < 1e-4:
+                continue
+            out.setdefault(s["layer"], []).append((x1, y1, x2, y2, length, (x2 - x1) / length, (y2 - y1) / length))
+        return out
+
+    def _side_coupled(
+        src_by_layer: dict[int, list[tuple[float, float, float, float, float, float, float]]],
+        ref_by_layer: dict[int, list[tuple[float, float, float, float, float, float, float]]],
+    ) -> tuple[float, float]:
+        tot_len = 0.0
+        cpl_len = 0.0
+        for lay, src_list in src_by_layer.items():
+            ref_list = ref_by_layer.get(lay) or []
+            for x1, y1, x2, y2, length, ux, uy in src_list:
+                tot_len += length
+                if not ref_list:
+                    continue
+                n_steps = max(1, int(math.ceil(length / sample_step_mm)))
+                step_len = length / n_steps
+                for i in range(n_steps):
+                    t = (i + 0.5) / n_steps
+                    px = x1 + (x2 - x1) * t
+                    py = y1 + (y2 - y1) * t
+                    matched = False
+                    for rx1, ry1, rx2, ry2, _rl, rux, ruy in ref_list:
+                        if abs(ux * rux + uy * ruy) < min_abs_cos:
+                            continue
+                        if _pt_to_seg_dist(px, py, rx1, ry1, rx2, ry2) <= max_cc_mm:
+                            matched = True
+                            break
+                    if matched:
+                        cpl_len += step_len
+        return (cpl_len, tot_len)
+
+    p_map = _by_layer(p_segs)
+    n_map = _by_layer(n_segs)
+    p_cpl, p_tot = _side_coupled(p_map, n_map)
+    n_cpl, n_tot = _side_coupled(n_map, p_map)
+    total = p_tot + n_tot
+    if total < 1e-4:
+        return None
+    coupled_avg = 0.5 * (p_cpl + n_cpl)
+    ratio_pct = round(min(100.0, (p_cpl + n_cpl) / total * 100.0), 1)
+    return (round(coupled_avg, 3), ratio_pct)
+
+
 def compute_diff_pair_measurements(
     raw: dict[str, Any],
     context: BoardContext,
     profile: EngineeringProfile,
 ) -> tuple[list[DiffPairMeasurement], list[ActionableFix]]:
-    """Measure every differential pair's exact P/N lengths, skew vs protocol limit, and best meander segment."""
+    """Measure every differential pair's exact P/N lengths, skew vs protocol limit, tight coupling, and best meander segment."""
     diff_pairs = discover_diff_pairs(context, raw.get("diffPairs"))
     if not diff_pairs:
         return ([], [])
 
     imp = compute_impedance_plan(context, profile)
     limit_by_proto = {r.protocol: r.max_skew_mm for r in imp.diff_rules}
+    cc_by_proto = {r.protocol: round(r.width_mm + r.gap_mm + mil_to_mm(2.5), 4) for r in imp.diff_rules}
     default_limit = 0.25 if context.stackup.copper_layer_count >= 4 else 1.50
+    default_cc_mm = round(mil_to_mm(12.5) if context.stackup.copper_layer_count >= 4 else mil_to_mm(16.5), 4)
 
     net_len_mil: dict[str, float] = raw.get("netLengthsMil") or {}
     lines_mm = _parsed_lines_mm(list(raw.get("lines") or []))
@@ -147,9 +217,19 @@ def compute_diff_pair_measurements(
 
     for dp in diff_pairs:
         proto = classify_diff_pair_protocol(dp.name, dp.pos_net, dp.neg_net)
+        speed_band = classify_diff_pair_speed_band(dp.name, dp.pos_net, dp.neg_net)
         limit_mm = float(dp.max_skew_mm) if dp.max_skew_mm is not None else float(limit_by_proto.get(proto, default_limit))
+        max_cc_mm = float(cc_by_proto.get(proto, default_cc_mm))
         p_mm = _net_len_mm(dp.pos_net)
         n_mm = _net_len_mm(dp.neg_net)
+
+        coupling_res = _measure_pair_tight_coupling(
+            segs_by_net.get(dp.pos_net) or [],
+            segs_by_net.get(dp.neg_net) or [],
+            max_cc_mm,
+        )
+        cpl_len_mm = coupling_res[0] if coupling_res is not None else None
+        cpl_ratio_pct = coupling_res[1] if coupling_res is not None else None
 
         if p_mm is not None and n_mm is not None:
             skew_mm = round(abs(p_mm - n_mm), 3)
@@ -172,12 +252,16 @@ def compute_diff_pair_measurements(
             DiffPairMeasurement(
                 pair_name=dp.name,
                 protocol=proto,
+                speed_band=speed_band,
                 pos_net=dp.pos_net,
                 neg_net=dp.neg_net,
                 pos_length_mm=p_mm,
                 neg_length_mm=n_mm,
                 skew_mm=skew_mm,
                 limit_mm=round(limit_mm, 3),
+                coupled_length_mm=cpl_len_mm,
+                coupled_ratio_pct=cpl_ratio_pct,
+                coupling_max_cc_mm=round(max_cc_mm, 3),
                 passed=passed,
                 shorter_net=shorter,
                 suggested_tune_layer=tune_layer,
@@ -693,11 +777,12 @@ def resolve_silkscreen_fixes(
     silk_issues: list[dict[str, Any]],
     project_ref: str,
 ) -> list[ActionableFix]:
-    """Aggregate silkscreen collisions/upside-down labels into one surgical, 1-shot fix card with top coordinates."""
+    """Aggregate silkscreen collisions/upside-down/duplicate labels into one surgical, 1-shot fix card with top coordinates."""
     if not silk_issues:
         return []
-    collisions = [x for x in silk_issues if x["issue"] != "UPSIDE_DOWN"]
+    collisions = [x for x in silk_issues if x["issue"] == "COLLISION"]
     upside = [x for x in silk_issues if x["issue"] == "UPSIDE_DOWN"]
+    duplicates = [x for x in silk_issues if x["issue"] == "DUPLICATE"]
     sample_des: list[str] = []
     sample_desc: list[str] = []
     for it in silk_issues[:8]:
@@ -709,6 +794,9 @@ def resolve_silkscreen_fixes(
 
     first = silk_issues[0]
     cmd = f'zhibu-layout silkscreen --project "{project_ref}" --in-place'
+    parts = [f"碰撞 {len(collisions)} 处", f"倒置 {len(upside)} 处"]
+    if duplicates:
+        parts.append(f"重复 {len(duplicates)} 处")
     return [
         ActionableFix(
             fix_id="",
@@ -717,9 +805,9 @@ def resolve_silkscreen_fixes(
             target_designators=sample_des[:8],
             layer=str(first.get("layer") or "TOP_SILK"),
             location_mm=_round_pt(first["pos_mm"]) if first.get("pos_mm") else None,
-            measured=f"碰撞 {len(collisions)} 处 / 倒置 {len(upside)} 处（示例：{'; '.join(sample_desc[:5])}）",
-            limit="0 碰撞 / 0 倒置",
-            root_cause="丝印压焊盘/过孔/安装孔/互叠或旋转角倒置，影响贴片检验与丝印清晰度",
+            measured=f"{' / '.join(parts)}（示例：{'; '.join(sample_desc[:5])}）",
+            limit="0 碰撞 / 0 倒置 / 0 重复",
+            root_cause="丝印压焊盘/过孔/安装孔/互叠、旋转角倒置或功能标签重复，影响贴片检验与可读性",
             suggested_tool="zhibu-layout silkscreen",
             suggested_action=f"一键运行 `{cmd}` 自动重排全板丝印至 0 碰撞 / 0 倒置（不改动任何走线与器件位置）",
         )

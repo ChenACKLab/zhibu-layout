@@ -61,6 +61,7 @@ const silkscreenStats = {
   pinoutLabelsCreated: 0,
   pinoutLabelsUpdated: 0,
   pinoutLabelsSkippedLiveCollision: 0,
+  ledLabelsSkippedExisting: 0,
   portLabelsSkippedUserText: 0,
   errors: [],
 };
@@ -371,6 +372,23 @@ try {
         continue;
       }
     }
+    if (lbl.padNumber === 'LED') {
+      const lblTextU = String(lbl.text || '').trim().toUpperCase();
+      const nearSameLed = existingStrings
+        .filter(
+          (s) =>
+            !s.matched &&
+            s.layer === layerId &&
+            String(s.text || '').trim().toUpperCase() === lblTextU &&
+            Math.hypot(s.x - lbl.xMil, s.y - lbl.yMil) <= 320
+        )
+        .sort((a, b) => Math.hypot(a.x - lbl.xMil, a.y - lbl.yMil) - Math.hypot(b.x - lbl.xMil, b.y - lbl.yMil))[0];
+      if (nearSameLed) {
+        nearSameLed.matched = true;
+        silkscreenStats.ledLabelsSkippedExisting += 1;
+        continue;
+      }
+    }
     const allCands = [
       { xMil: lbl.xMil, yMil: lbl.yMil, rotationDeg: lbl.rotationDeg },
       ...(lbl.fallbackCandidates || []),
@@ -391,8 +409,8 @@ try {
         (s) =>
           !s.matched &&
           s.layer === layerId &&
-          s.text === lbl.text &&
-          Math.hypot(s.x - chosen.xMil, s.y - chosen.yMil) <= 90
+          String(s.text || '').trim().toUpperCase() === String(lbl.text || '').trim().toUpperCase() &&
+          Math.hypot(s.x - chosen.xMil, s.y - chosen.yMil) <= 160
       );
       if (existing) {
         existing.matched = true;
